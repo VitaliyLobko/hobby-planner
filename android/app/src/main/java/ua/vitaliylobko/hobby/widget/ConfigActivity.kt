@@ -28,12 +28,23 @@ class ConfigActivity : Activity() {
         setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id))
     }
 
+    @Deprecated("Activity API")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == PICK && resultCode == RESULT_OK) finish()
+    }
+
     override fun onResume() {
         super.onResume()
         render()
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private companion object {
+        const val PICK = 1
+    }
 
     private fun render() {
         val addrs = Store.addrs(this)
@@ -61,11 +72,20 @@ class ConfigActivity : Activity() {
                     finish()
                 }
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
-            if (addrs.isEmpty()) addView(Button(this@ConfigActivity).apply {
-                text = "Відкрити застосунок"
+            // Нова адреса з сайту ДТЕК — одразу головна на цьому віджеті (PickActivity ставить її сама)
+            for (r in Dtek.Region.entries) addView(Button(this@ConfigActivity).apply {
+                text = "+ Нова адреса · ${r.city}"
                 isAllCaps = false
-                setOnClickListener { startActivity(Intent(this@ConfigActivity, MainActivity::class.java)) }
-            })
+                setOnClickListener {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(
+                        Intent(this@ConfigActivity, PickActivity::class.java)
+                            .putExtra(PickActivity.EXTRA_REGION, r.id)
+                            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id),
+                        PICK,
+                    )
+                }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(16) })
         }
         setContentView(ScrollView(this).apply {
             addView(box)

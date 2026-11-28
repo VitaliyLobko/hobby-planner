@@ -76,6 +76,10 @@ class PickActivity : Activity() {
         val a = Store.Addr(UUID.randomUUID().toString(), region, o.optString("city"), o.optString("street"), o.optString("house"), group)
         Store.addAddr(this, a)
         Store.saveHome(this, a.id, o.getJSONObject("home"), System.currentTimeMillis())
+        // Прийшли з налаштувань віджета — нова адреса стає його головною
+        val widget = intent.getIntExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID, android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID)
+        if (widget != android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID) Store.setWidgetAddr(this, widget, a.id)
+        setResult(RESULT_OK)
         Widget.refreshNow(this)
         toast("${a.title}: черга ${Dtek.groupName(group)}")
         finish()
