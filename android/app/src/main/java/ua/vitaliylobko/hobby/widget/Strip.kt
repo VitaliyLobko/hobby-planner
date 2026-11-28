@@ -20,7 +20,7 @@ import kotlin.math.sin
 object Strip {
     /** Світла й темна картинки: лаунчер сам бере потрібну, коли тема змінюється між оновленнями. */
     private fun pair(c: Context, draw: (Context) -> Bitmap): Pair<Icon, Icon> =
-        Icon.createWithBitmap(draw(themed(c, false))) to Icon.createWithBitmap(draw(themed(c, true)))
+        Icon.createWithBitmap(draw(scaled(themed(c, false)))) to Icon.createWithBitmap(draw(scaled(themed(c, true))))
 
     private fun themed(c: Context, night: Boolean): Context {
         val conf = Configuration(c.resources.configuration)
@@ -53,13 +53,29 @@ object Strip {
         return out
     }
 
-    private fun bmp(c: Context, wDp: Int, hDp: Int) = c.resources.displayMetrics.density.let { d ->
-        Bitmap.createBitmap((wDp * d).toInt().coerceAtLeast(1), (hDp * d).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+    /**
+     * Android передає віджету до ~1 МБ на все оновлення, а картинок дві (світла й темна) на кожен графік:
+     * тому щільність не більше 2× і RGB_565 (2 байти на точку) з тлом картки — прозорість тут не потрібна.
+     */
+    private fun scaled(c: Context): Context {
+        val dm = c.resources.displayMetrics
+        if (dm.density <= MAX_DENSITY) return c
+        val conf = Configuration(c.resources.configuration)
+        conf.densityDpi = (MAX_DENSITY * 160).toInt()
+        return c.createConfigurationContext(conf)
     }
 
-    fun bar(c: Context, slots: IntArray, now: ZonedDateTime?, wDp: Int, hours: Boolean = true) = pair(c) { t ->
+    private const val MAX_DENSITY = 2f
+
+    private fun bmp(c: Context, wDp: Int, hDp: Int, bg: Int = R.color.surface) = c.resources.displayMetrics.density.let { d ->
+        Bitmap.createBitmap((wDp * d).toInt().coerceAtLeast(1), (hDp * d).toInt().coerceAtLeast(1), Bitmap.Config.RGB_565)
+            .apply { eraseColor(c.getColor(bg)) }
+    }
+
+    /** bg — тло під картинкою: картка (surface) чи рядок адреси (row_bg). */
+    fun bar(c: Context, slots: IntArray, now: ZonedDateTime?, wDp: Int, hours: Boolean = true, bg: Int = R.color.surface) = pair(c) { t ->
         val d = t.resources.displayMetrics.density
-        val b = bmp(t, wDp, if (hours) 30 else 14)
+        val b = bmp(t, wDp, if (hours) 30 else 14, bg)
         val cv = Canvas(b)
         val fill = Paint(Paint.ANTI_ALIAS_FLAG)
         val col = colors(t)
@@ -74,7 +90,7 @@ object Strip {
         }
         minute(now)?.let { m ->
             val x = pad + m / 30f * cell
-            fill.color = t.getColor(R.color.surface)
+            fill.color = t.getColor(bg)
             cv.drawRoundRect(RectF(x - 3 * d, 0f, x + 3 * d, top + barH + 3 * d), 2 * d, 2 * d, fill)
             fill.color = t.getColor(R.color.text)
             cv.drawRoundRect(RectF(x - 1.5f * d, 0f, x + 1.5f * d, top + barH + 3 * d), 2 * d, 2 * d, fill)

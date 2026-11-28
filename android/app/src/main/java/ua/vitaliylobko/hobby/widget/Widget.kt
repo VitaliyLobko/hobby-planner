@@ -178,7 +178,7 @@ abstract class Widget(private val style: Style) : AppWidgetProvider() {
                 v.setTextViewText(state, l.text.replace("Світло є", "є").replace("Немає світла", "немає"))
                 v.setColorStateList(state, "setTextColor", stateColor(l.now?.state ?: Dtek.ON))
                 if (style == Style.RING && l.today != null) {
-                    val (light, dark) = Strip.bar(c, l.today, at, w / 2 - 20, hours = false)
+                    val (light, dark) = Strip.bar(c, l.today, at, w / 2 - 20, hours = false, bg = R.color.row_bg)
                     v.setIcon(graph, "setImageIcon", light, dark)
                 }
                 v.setViewVisibility(graph, if (style == Style.RING && l.today != null) View.VISIBLE else View.GONE)
@@ -207,7 +207,7 @@ abstract class Widget(private val style: Style) : AppWidgetProvider() {
                 v.setInt(R.id.chip, "setBackgroundResource", if (state == Dtek.OFF) R.drawable.chip_off else R.drawable.chip_on)
                 val ink = if (state == Dtek.OFF) R.color.chip_off_text else R.color.chip_on_text
                 v.setColorStateList(R.id.hero_state, "setTextColor", ink)
-                v.setColorStateList(R.id.hero_icon, "setImageTintList", ink)
+                v.setImageViewResource(R.id.hero_icon, if (state == Dtek.OFF) R.drawable.ic_bulb_off_chip else R.drawable.ic_bulb_chip)
             }
             // Відлік — до зміни, лише якщо вона сьогодні-завтра; Chronometer тікає сам
             val left = n?.until?.let { it.toInstant().toEpochMilli() - System.currentTimeMillis() }
