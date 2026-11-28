@@ -18,14 +18,14 @@ import android.widget.TextView
  */
 class ConfigActivity : Activity() {
 
-    private var id = AppWidgetManager.INVALID_APPWIDGET_ID
+    private var widgetId = AppWidgetManager.INVALID_APPWIDGET_ID
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
-        if (id == AppWidgetManager.INVALID_APPWIDGET_ID) return finish()
+        widgetId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+        if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return finish()
         // Вийшли без вибору — віджет усе одно ставиться (configuration_optional), з головною адресою застосунку
-        setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id))
+        setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId))
     }
 
     @Deprecated("Activity API")
@@ -48,7 +48,7 @@ class ConfigActivity : Activity() {
 
     private fun render() {
         val addrs = Store.addrs(this)
-        val cur = Store.widgetAddr(this, id) ?: addrs.firstOrNull()?.id
+        val cur = Store.widgetAddr(this, widgetId) ?: addrs.firstOrNull()?.id
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(20), dp(16), dp(24))
@@ -67,7 +67,7 @@ class ConfigActivity : Activity() {
                 text = "${if (a.id == cur) "✓ " else ""}${a.title} · ${a.region.city} · черга ${Dtek.groupName(a.group)}"
                 isAllCaps = false
                 setOnClickListener {
-                    Store.setWidgetAddr(this@ConfigActivity, id, a.id)
+                    Store.setWidgetAddr(this@ConfigActivity, widgetId, a.id)
                     Widget.updateAll(this@ConfigActivity)
                     finish()
                 }
@@ -81,7 +81,7 @@ class ConfigActivity : Activity() {
                     startActivityForResult(
                         Intent(this@ConfigActivity, PickActivity::class.java)
                             .putExtra(PickActivity.EXTRA_REGION, r.id)
-                            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id),
+                            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId),
                         PICK,
                     )
                 }
