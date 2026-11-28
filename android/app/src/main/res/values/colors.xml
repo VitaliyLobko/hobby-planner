@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Як у Хобі-плані; світло — жовте, немає — сіре, можливо — блідо-жовте. Темна тема — values-night -->
+<resources>
+    <color name="surface">#FFFFFF</color>
+    <color name="bg">#F7F7F7</color>
+    <color name="text">#222426</color>
+    <color name="muted">#6F737A</color>
+    <color name="on">#F5B301</color>
+    <color name="maybe">#F8DE8F</color>
+    <color name="off">#5B6168</color>
+    <color name="on_text">#8A6400</color>
+    <color name="maybe_text">#8A6400</color>
+    <color name="off_text">#C62828</color>
+</resources>

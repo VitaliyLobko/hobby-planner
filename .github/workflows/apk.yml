@@ -1,0 +1,55 @@
+name: APK «Світло»
+
+# Віджет «Світло» (android/): кожен пуш у main зі змінами в android/ — нова збірка в Releases;
+# Хобі-план дає постійне посилання releases/latest/download/svitlo.apk. Інші гілки — лише збірка й тести
+on:
+  push:
+    paths: ['android/**', '.github/workflows/apk.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Ключ підпису
+        run: echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+
+      - name: Тести й збірка
+        run: gradle --no-daemon :app:testReleaseUnitTest :app:assembleRelease
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/release.p12
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: widget
+          KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: 0.1.${{ github.run_number }}
+
+      - run: cp app/build/outputs/apk/release/app-release.apk svitlo.apk
+
+      - uses: softprops/action-gh-release@v2
+        if: github.ref == 'refs/heads/main'
+        with:
+          tag_name: svitlo-v0.1.${{ github.run_number }}
+          name: Світло 0.1.${{ github.run_number }}
+          body: ${{ github.event.head_commit.message }}
+          files: android/svitlo.apk
+          make_latest: true

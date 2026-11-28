@@ -3634,7 +3634,18 @@ function viewSettings() {
         h('p', { class: 'muted small' }, 'Стандартні: будні — ранок 7–12, обід 12–18, вечір 18–21; вихідні — ранок 9–12, день 12–18, вечір 18–21.'),
         button('refresh', 'Стандартні вікна', 'ghost', resetSlots)))]),
     settingsGroup('Дані', [syncRow(), botRow(), driveRow(), lockRow(), backupRow()]),
-    settingsGroup('Вигляд', [themeRow(), backdropRow()]));
+    settingsGroup('Вигляд', [themeRow(), backdropRow()]),
+    settingsGroup('На телефоні', [svitloRow()]));
+}
+
+/** Віджет «Світло» — окремий застосунок Android: графік відключень ДТЕК для своїх адрес, без бота й синхронізації. */
+const SVITLO_APK = 'https://github.com/VitaliyLobko/hobby-planner/releases/latest/download/svitlo.apk';
+
+function svitloRow() {
+  return setRow('svitlo', 'zap', 'Світло на головному екрані', 'Android', [
+    h('p', { class: 'muted small' }, 'Віджет з графіком відключень ДТЕК (Одеса, Дніпро): що зараз і до коли, смужки на сьогодні й завтра — до трьох адрес.'),
+    h('a', { class: 'btn primary', href: SVITLO_APK }, icon('smartphone'), 'Завантажити'),
+    h('p', { class: 'muted small' }, 'Відкрий завантажений файл і дозволь встановлення. Далі в застосунку «Світло» — «+ Адреса»: адресу вводиш на сайті ДТЕК, він підкаже вулицю й будинок.')]);
 }
 
 function backupRow() {

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Світло</string>
+    <string name="widget">Світло · графік ДТЕК</string>
+    <string name="widget_desc">Що зараз і графік відключень на сьогодні й завтра — до трьох адрес</string>
+    <string name="empty">Додай адресу — тап сюди</string>
+    <string name="refresh">Оновити</string>
+</resources>

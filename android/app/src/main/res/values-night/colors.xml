@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="surface">#1B1E22</color>
+    <color name="bg">#121417</color>
+    <color name="text">#E8EAED</color>
+    <color name="muted">#959CA5</color>
+    <color name="on">#F5B301</color>
+    <color name="maybe">#7A6420</color>
+    <color name="off">#3A3F46</color>
+    <color name="on_text">#FFCB45</color>
+    <color name="maybe_text">#E8C66A</color>
+    <color name="off_text">#FF6B6B</color>
+</resources>
