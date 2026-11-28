@@ -61,8 +61,11 @@ object Dtek {
         }.sortedBy { it.date }.toList()
     }
 
-    /** Що зараз і до коли (until null — до кінця відомого графіка не зміниться). */
-    class Now(val state: Int, val until: ZonedDateTime?)
+    /**
+     * Що зараз, до коли й що потім (until null — до кінця відомого графіка не зміниться).
+     * head — свій заголовок замість стану: «Аварійне відключення».
+     */
+    class Now(val state: Int, val until: ZonedDateTime?, val then: Int = ON, val head: String? = null)
 
     fun now(days: List<Day>, at: ZonedDateTime): Now? {
         val t = at.withZoneSameInstant(ZONE)
@@ -76,7 +79,7 @@ object Dtek {
             if (d > i && days[d].date != days[d - 1].date.plusDays(1)) break
             while (s < 48) {
                 if (days[d].slots[s] != state) {
-                    return Now(state, days[d].date.atStartOfDay(ZONE).plusMinutes(s * 30L))
+                    return Now(state, days[d].date.atStartOfDay(ZONE).plusMinutes(s * 30L), days[d].slots[s])
                 }
                 s++
             }
@@ -88,14 +91,34 @@ object Dtek {
     private val HM = DateTimeFormatter.ofPattern("HH:mm")
 
     /** «Світло є · до 16:30», «Немає світла · до завтра 06:00». */
+    fun head(n: Now): String = n.head ?: when (n.state) {
+        OFF -> "Немає світла"
+        MAYBE -> "Можливе відключення"
+        else -> "Світло є"
+    }
+
     fun text(n: Now, at: ZonedDateTime): String {
-        val head = when (n.state) {
-            OFF -> "Немає світла"
-            MAYBE -> "Можливе відключення"
-            else -> "Світло є"
+        val u = n.until ?: return head(n)
+        return "${head(n)} · до ${clock(u, at)}"
+    }
+
+    /** «увімкнуть о 23:00», «вимкнуть завтра о 06:00»; null — далі графіка немає. */
+    fun next(n: Now, at: ZonedDateTime): String? {
+        val u = n.until?.withZoneSameInstant(ZONE) ?: return null
+        val verb = when (n.then) {
+            OFF -> "вимкнуть"
+            MAYBE -> "можливе відключення"
+            else -> "увімкнуть"
         }
-        val u = n.until ?: return head
-        return "$head · до ${clock(u, at)}"
+        val day = if (u.toLocalDate() == at.withZoneSameInstant(ZONE).toLocalDate()) "" else " завтра"
+        return "$verb$day о ${u.format(HM)}"
+    }
+
+    /** Підпис під відліком. */
+    fun left(n: Now): String = when {
+        n.state == OFF -> "до світла"
+        n.then == OFF -> "до відключення"
+        else -> "до зміни"
     }
 
     /** «16:30» сьогодні, «завтра 06:00» — інший день. */
@@ -109,7 +132,7 @@ object Dtek {
      * Відповідь getHomeNum для будинку: type "1" — планові роботи, "2" — аварійне; порожній — зараз нічого.
      * Дати — «HH:mm dd.MM.yyyy» за Києвом. Минуло end_date — уже неактуально.
      */
-    fun outage(home: JSONObject?, at: ZonedDateTime): String? {
+    fun outage(home: JSONObject?, at: ZonedDateTime): Now? {
         val type = home?.optString("type").orEmpty()
         if (type.isEmpty()) return null
         val end = runCatching {
@@ -117,7 +140,7 @@ object Dtek {
         }.getOrNull()
         if (end != null && end.isBefore(at)) return null
         val head = if (type == "1") "Планові роботи" else "Аварійне відключення"
-        return if (end != null) "$head · до ${clock(end, at)}" else head
+        return Now(OFF, end, ON, head)
     }
 
     /** "GPV4.2" → "4.2". */

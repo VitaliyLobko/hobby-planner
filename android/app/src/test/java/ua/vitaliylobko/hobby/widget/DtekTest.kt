@@ -49,9 +49,20 @@ class DtekTest {
     }
 
     @Test
+    fun nextAndLeft() {
+        val days = Dtek.days(fact, "GPV4.2")
+        val off = Dtek.now(days, at(6, 10))!!
+        assertEquals("увімкнуть о 07:00", Dtek.next(off, at(6, 10)))
+        assertEquals("до світла", Dtek.left(off))
+        val on = Dtek.now(days, at(23, 40))!!
+        assertEquals("вимкнуть завтра о 00:00", Dtek.next(on, at(23, 40)))
+        assertEquals("до відключення", Dtek.left(on))
+    }
+
+    @Test
     fun outage() {
         val home = JSONObject().put("type", "2").put("end_date", "19:00 28.11.2026")
-        assertEquals("Аварійне відключення · до 19:00", Dtek.outage(home, at(15, 0)))
+        assertEquals("Аварійне відключення · до 19:00", Dtek.text(Dtek.outage(home, at(15, 0))!!, at(15, 0)))
         assertNull(Dtek.outage(home, at(20, 0)))
         assertNull(Dtek.outage(JSONObject().put("type", ""), at(15, 0)))
     }

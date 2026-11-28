@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Перемалювати віджет точно в момент зміни стану, а не до 15 хв пізніше. USE_EXACT_ALARM дається одразу
+         (застосунок не з Play), SCHEDULE_EXACT_ALARM — для Android 12 -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
 
     <application
         android:allowBackup="false"
@@ -24,15 +28,39 @@
             android:windowSoftInputMode="adjustResize" />
 
         <receiver
-            android:name=".Widget"
+            android:name=".LampWidget"
             android:exported="false"
-            android:label="@string/widget">
+            android:label="@string/widget_lamp">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/widget_info" />
+                android:resource="@xml/widget_lamp_info" />
+        </receiver>
+
+        <receiver
+            android:name=".TabloWidget"
+            android:exported="false"
+            android:label="@string/widget_tablo">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_tablo_info" />
+        </receiver>
+
+        <receiver
+            android:name=".RingWidget"
+            android:exported="false"
+            android:label="@string/widget_ring">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_ring_info" />
         </receiver>
     </application>
 </manifest>

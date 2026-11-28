@@ -36,6 +36,23 @@ object Store {
         saveAddrs(c, addrs(c).filterNot(same) + a)
     }
 
+    /** Головна адреса — перша: її віджет показує крупно. */
+    fun moveFirst(c: Context, id: String) {
+        val list = addrs(c)
+        saveAddrs(c, list.filter { it.id == id } + list.filter { it.id != id })
+    }
+
+    /** Екран застосунку перемальовується сам; слухача Android тримає слабким посиланням — зберегти в полі. */
+    fun listen(c: Context, onChange: () -> Unit): android.content.SharedPreferences.OnSharedPreferenceChangeListener {
+        val l = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> onChange() }
+        prefs(c).registerOnSharedPreferenceChangeListener(l)
+        return l
+    }
+
+    fun unlisten(c: Context, l: android.content.SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs(c).unregisterOnSharedPreferenceChangeListener(l)
+    }
+
     fun removeAddr(c: Context, id: String) {
         saveAddrs(c, addrs(c).filterNot { it.id == id })
         prefs(c).edit().remove("home:$id").apply()
