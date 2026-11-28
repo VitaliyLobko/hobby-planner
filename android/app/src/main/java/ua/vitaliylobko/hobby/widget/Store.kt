@@ -36,6 +36,24 @@ object Store {
         saveAddrs(c, addrs(c).filterNot(same) + a)
     }
 
+    /** Головна адреса окремого віджета; null — як у застосунку (перша). */
+    fun widgetAddr(c: Context, widgetId: Int): String? = prefs(c).getString("w:$widgetId", null)
+
+    fun setWidgetAddr(c: Context, widgetId: Int, addrId: String) {
+        prefs(c).edit().putString("w:$widgetId", addrId).apply()
+    }
+
+    fun dropWidgets(c: Context, widgetIds: IntArray) {
+        prefs(c).edit().apply { for (id in widgetIds) remove("w:$id") }.apply()
+    }
+
+    /** Адреси для віджета: його головна першою, решта — як у застосунку. */
+    fun addrsFor(c: Context, widgetId: Int): List<Addr> {
+        val list = addrs(c)
+        val main = widgetAddr(c, widgetId) ?: return list
+        return list.filter { it.id == main } + list.filter { it.id != main }
+    }
+
     /** Головна адреса — перша: її віджет показує крупно. */
     fun moveFirst(c: Context, id: String) {
         val list = addrs(c)

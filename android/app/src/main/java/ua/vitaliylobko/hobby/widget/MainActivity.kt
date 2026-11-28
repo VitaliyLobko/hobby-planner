@@ -142,6 +142,19 @@ class MainActivity : Activity() {
                 }
             }
 
+            // Яка адреса на якому віджеті: у Nova «Налаштувати» на віджеті немає — міняти звідси
+            val placed = listOf(LampWidget::class.java to "Лампа", TabloWidget::class.java to "Табло", RingWidget::class.java to "Кільце")
+                .flatMap { (cls, name) -> Widget.ids(this@MainActivity, cls).map { it to name } }
+            if (placed.isNotEmpty() && addrs.isNotEmpty()) {
+                addView(caption("На екрані"))
+                for ((wid, name) in placed) {
+                    val main = Store.addrsFor(this@MainActivity, wid).first()
+                    addView(button("$name · ${main.title} — змінити адресу") {
+                        startActivity(Intent(this@MainActivity, ConfigActivity::class.java).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, wid))
+                    }, lp(4))
+                }
+            }
+
             addView(caption("Оновлення"))
             val at = Store.at(this@MainActivity)
             addView(text(if (at > 0) "Графік оновлено о ${SimpleDateFormat("HH:mm", Locale.ROOT).format(Date(at))}" else "Ще не оновлювався", 15f))

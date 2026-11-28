@@ -54,6 +54,10 @@ abstract class Widget(private val style: Style) : AppWidgetProvider() {
         refreshNow(context)
     }
 
+    override fun onDeleted(context: Context, ids: IntArray) {
+        Store.dropWidgets(context, ids)
+    }
+
     override fun onDisabled(context: Context) {
         if (allIds(context).isEmpty()) WorkManager.getInstance(context).cancelUniqueWork("refresh")
     }
@@ -149,7 +153,7 @@ abstract class Widget(private val style: Style) : AppWidgetProvider() {
         fun views(c: Context, m: AppWidgetManager, id: Int, style: Style): RemoteViews {
             val v = RemoteViews(c.packageName, style.layout)
             val at = ZonedDateTime.now(Dtek.ZONE)
-            val addrs = Store.addrs(c)
+            val addrs = Store.addrsFor(c, id)
             // Ширина віджета в портреті — мінімальна з опцій; мінус відступи макета
             val w = (m.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH).takeIf { it > 0 } ?: 300) - 32
             v.setViewVisibility(R.id.empty, if (addrs.isEmpty()) View.VISIBLE else View.GONE)
