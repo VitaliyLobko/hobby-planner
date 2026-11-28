@@ -1,12 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Світло</string>
-    <string name="widget_lamp">Світло · Лампа</string>
-    <string name="widget_tablo">Світло · Табло</string>
-    <string name="widget_ring">Світло · Кільце доби</string>
-    <string name="widget_lamp_desc">Що зараз і відлік, черга плашкою, смужка доби — до трьох адрес</string>
+    <string name="widget_tablo">Світло</string>
     <string name="widget_tablo_desc">Великий відлік до зміни, черга плиткою, 24 години блоками</string>
-    <string name="widget_ring_desc">Циферблат доби з відліком усередині, черга й стан поруч</string>
     <string name="empty">Додай адресу — тап сюди</string>
     <string name="refresh">Оновити</string>
     <string name="queue_caps">ЧЕРГА</string>

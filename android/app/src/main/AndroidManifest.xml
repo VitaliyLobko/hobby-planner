@@ -39,18 +39,6 @@
             android:windowSoftInputMode="adjustResize" />
 
         <receiver
-            android:name=".LampWidget"
-            android:exported="false"
-            android:label="@string/widget_lamp">
-            <intent-filter>
-                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-            </intent-filter>
-            <meta-data
-                android:name="android.appwidget.provider"
-                android:resource="@xml/widget_lamp_info" />
-        </receiver>
-
-        <receiver
             android:name=".TabloWidget"
             android:exported="false"
             android:label="@string/widget_tablo">
@@ -60,18 +48,6 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_tablo_info" />
-        </receiver>
-
-        <receiver
-            android:name=".RingWidget"
-            android:exported="false"
-            android:label="@string/widget_ring">
-            <intent-filter>
-                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-            </intent-filter>
-            <meta-data
-                android:name="android.appwidget.provider"
-                android:resource="@xml/widget_ring_info" />
         </receiver>
     </application>
 </manifest>

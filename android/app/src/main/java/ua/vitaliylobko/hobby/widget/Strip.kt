@@ -9,13 +9,11 @@ import android.graphics.RectF
 import android.graphics.drawable.Icon
 import android.util.TypedValue
 import java.time.ZonedDateTime
-import kotlin.math.cos
-import kotlin.math.sin
 
 /**
  * Графік доби картинкою (RemoteViews не малює діаграм): 48 півгодин — є світло, можливо немає, немає.
- * bar — смужка з рискою «зараз» і годинами (Лампа, екран застосунку), blocks — 24 години по дві половинки (Табло),
- * ring — циферблат доби з крапкою «зараз» (Кільце), mini — тонка смужка без підписів.
+ * bar — смужка з рискою «зараз» і годинами (екран застосунку), blocks — 24 години по дві половинки (віджет);
+ * без годин — тонка смужка.
  */
 object Strip {
     /** Світла й темна картинки: лаунчер сам бере потрібну, коли тема змінюється між оновленнями. */
@@ -101,14 +99,14 @@ object Strip {
 
     fun blocks(c: Context, slots: IntArray, now: ZonedDateTime?, wDp: Int) = pair(c) { t ->
         val d = t.resources.displayMetrics.density
-        val b = bmp(t, wDp, 34)
+        val b = bmp(t, wDp, 28)
         val cv = Canvas(b)
         val fill = Paint(Paint.ANTI_ALIAS_FLAG)
         val col = colors(t)
         val lab = label(t)
         val gap = 2 * d
         val top = 3 * d
-        val h = 16 * d
+        val h = 12 * d
         val w = (b.width - 23 * gap) / 24f
         val cur = minute(now)?.div(60)
         for (i in 0 until 24) {
@@ -131,44 +129,8 @@ object Strip {
         }
         for (hh in 0..24 step 6) {
             val x = if (hh == 24) b.width - lab.measureText("24") / 2 else (hh * (w + gap)).coerceAtLeast(lab.measureText("0") / 2)
-            cv.drawText("$hh", x, top + h + 4 * d + lab.textSize, lab)
+            cv.drawText("$hh", x, top + h + 3 * d + lab.textSize, lab)
         }
-        b
-    }
-
-    fun ring(c: Context, slots: IntArray, now: ZonedDateTime?, sizeDp: Int) = pair(c) { t ->
-        val d = t.resources.displayMetrics.density
-        val b = bmp(t, sizeDp, sizeDp)
-        val cv = Canvas(b)
-        val col = colors(t)
-        val lab = label(t)
-        val cx = b.width / 2f
-        val stroke = 14 * d
-        val r = cx - lab.textSize - stroke / 2 - 2 * d
-        val arc = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = stroke }
-        val box = RectF(cx - r, cx - r, cx + r, cx + r)
-        for ((s, e, st) in runs(slots)) {
-            arc.color = col[st]
-            // −90°: північ угорі; щілина 0.3 півгодини між шматками
-            cv.drawArc(box, s * 7.5f - 90 + 1.1f, (e - s) * 7.5f - 2.2f, false, arc)
-        }
-        minute(now)?.let { m ->
-            val a = Math.toRadians(m / 4.0 - 90)
-            val x = (cx + r * cos(a)).toFloat()
-            val y = (cx + r * sin(a)).toFloat()
-            val dot = Paint(Paint.ANTI_ALIAS_FLAG)
-            dot.color = t.getColor(R.color.surface)
-            cv.drawCircle(x, y, 10 * d, dot)
-            dot.color = t.getColor(R.color.text)
-            cv.drawCircle(x, y, 7 * d, dot)
-        }
-        val base = lab.textSize * 0.35f
-        cv.drawText("0", cx, lab.textSize, lab)
-        cv.drawText("12", cx, b.height - 2 * d, lab)
-        lab.textAlign = Paint.Align.RIGHT
-        cv.drawText("6", b.width.toFloat() - d, cx + base, lab)
-        lab.textAlign = Paint.Align.LEFT
-        cv.drawText("18", d, cx + base, lab)
         b
     }
 }

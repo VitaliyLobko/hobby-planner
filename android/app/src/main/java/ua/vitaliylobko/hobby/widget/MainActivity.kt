@@ -128,31 +128,19 @@ class MainActivity : Activity() {
             }, lp(10))
 
             val m = AppWidgetManager.getInstance(this@MainActivity)
+            val placed = Widget.allIds(this@MainActivity)
             if (addrs.isNotEmpty() && m.isRequestPinAppWidgetSupported) {
-                addView(caption("Додати на екран"))
-                for ((cls, name) in listOf(
-                    LampWidget::class.java to "Лампа — стан, відлік, смужка доби",
-                    TabloWidget::class.java to "Табло — великий відлік, черга плиткою",
-                    RingWidget::class.java to "Кільце доби — циферблат з відліком",
-                )) {
-                    val placed = Widget.ids(this@MainActivity, cls).size
-                    addView(button(name + if (placed > 0) " · уже на екрані" else "") {
-                        m.requestPinAppWidget(ComponentName(this@MainActivity, cls), null, null)
-                    }, lp(4))
-                }
+                addView(caption("Віджет"))
+                addView(button(if (placed.isEmpty()) "Додати віджет на екран" else "Додати ще один віджет") {
+                    m.requestPinAppWidget(ComponentName(this@MainActivity, TabloWidget::class.java), null, null)
+                }, lp(4))
             }
-
             // Яка адреса на якому віджеті: у Nova «Налаштувати» на віджеті немає — міняти звідси
-            val placed = listOf(LampWidget::class.java to "Лампа", TabloWidget::class.java to "Табло", RingWidget::class.java to "Кільце")
-                .flatMap { (cls, name) -> Widget.ids(this@MainActivity, cls).map { it to name } }
-            if (placed.isNotEmpty() && addrs.isNotEmpty()) {
-                addView(caption("На екрані"))
-                for ((wid, name) in placed) {
-                    val main = Store.addrsFor(this@MainActivity, wid).first()
-                    addView(button("$name · ${main.title} — змінити адресу") {
-                        startActivity(Intent(this@MainActivity, ConfigActivity::class.java).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, wid))
-                    }, lp(4))
-                }
+            if (addrs.isNotEmpty()) for ((n, wid) in placed.withIndex()) {
+                val main = Store.addrsFor(this@MainActivity, wid).first()
+                addView(button("${if (placed.size > 1) "Віджет ${n + 1}" else "На віджеті"}: ${main.title} — змінити адресу") {
+                    startActivity(Intent(this@MainActivity, ConfigActivity::class.java).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, wid))
+                }, lp(4))
             }
 
             addView(caption("Оновлення"))
