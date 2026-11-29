@@ -118,28 +118,10 @@ object Strip {
         val b = bmp(t, wDp, ((if (legend) legendY else hoursY) / d).toInt() + 4)
         val cv = Canvas(b)
         val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-        val col = colors(t)
         val gap = 2 * d
         val w = (b.width - 23 * gap) / 24f
         val m = minute(now)
-        for (i in 0 until 24) {
-            val x = i * (w + gap)
-            fill.alpha = 255
-            fill.color = col[slots[i * 2]]
-            if (m != null && (i + 1) * 60 <= m) fill.alpha = PAST_ALPHA
-            // Дві половинки години: ліва — перші 30 хв
-            cv.save()
-            cv.clipRect(x, top, x + w / 2, top + h)
-            cv.drawRoundRect(RectF(x, top, x + w, top + h), 3 * d, 3 * d, fill)
-            cv.restore()
-            val a = fill.alpha
-            fill.color = col[slots[i * 2 + 1]]
-            fill.alpha = a
-            cv.save()
-            cv.clipRect(x + w / 2, top, x + w, top + h)
-            cv.drawRoundRect(RectF(x, top, x + w, top + h), 3 * d, 3 * d, fill)
-            cv.restore()
-        }
+        hourBlocks(t, cv, slots, top, h, m)
         fill.alpha = 255
         val ink = t.getColor(R.color.text)
         val nowLab = Paint(lab).apply {
@@ -174,6 +156,37 @@ object Strip {
         nowX?.let { cv.drawText(nowText, it, hoursY, nowLab) }
         if (legend) drawLegend(t, cv, slots, legendY, d)
         b
+    }
+
+    /** Завтра на віджеті — ті самі 24 блоки, тонко й без підписів. */
+    fun thinBlocks(c: Context, slots: IntArray, wDp: Int) = pair(c) { t ->
+        val d = t.resources.displayMetrics.density
+        val b = bmp(t, wDp, 10)
+        hourBlocks(t, Canvas(b), slots, 2 * d, 6 * d, null)
+        b
+    }
+
+    /** 24 години по дві половинки на всю ширину полотна; минуле (до хвилини past) — блідіше. */
+    private fun hourBlocks(t: Context, cv: Canvas, slots: IntArray, top: Float, h: Float, past: Int?) {
+        val d = t.resources.displayMetrics.density
+        val col = colors(t)
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        val gap = 2 * d
+        val w = (cv.width - 23 * gap) / 24f
+        val r = minOf(3 * d, h / 2)
+        for (i in 0 until 24) {
+            val x = i * (w + gap)
+            val alpha = if (past != null && (i + 1) * 60 <= past) PAST_ALPHA else 255
+            // Дві половинки години: ліва — перші 30 хв
+            for (k in 0..1) {
+                fill.color = col[slots[i * 2 + k]]
+                fill.alpha = alpha
+                cv.save()
+                cv.clipRect(x + k * w / 2, top, x + (k + 1) * w / 2, top + h)
+                cv.drawRoundRect(RectF(x, top, x + w, top + h), r, r, fill)
+                cv.restore()
+            }
+        }
     }
 
     /** Легенда кольорів; «можливо» — лише коли воно є в графіку. */

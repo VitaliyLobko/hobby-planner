@@ -59,6 +59,30 @@ class DtekTest {
         assertEquals("до відключення", Dtek.left(on))
     }
 
+    /** Черга 15.1 за 29.11: світло 01:30–03:00, 07:30–09:00, 13:30–15:00, 19:30–21:00. */
+    private val q151 = Dtek.days(JSONObject().put("data", JSONObject().put("${midnight(today)}", JSONObject().put("GPV15.1",
+        hours(1 to "no", 2 to "first", 4 to "no", 5 to "no", 6 to "no", 7 to "no", 8 to "first", 10 to "no", 11 to "no",
+            12 to "no", 13 to "no", 14 to "first", 16 to "no", 17 to "no", 18 to "no", 19 to "no", 20 to "first",
+            22 to "no", 23 to "no", 24 to "no")))), "GPV15.1")[0].slots
+
+    @Test
+    fun windowsAndDay() {
+        val now = 8 * 60 + 12
+        assertEquals(listOf(13 * 60 + 30 to 15 * 60, 19 * 60 + 30 to 21 * 60), Dtek.windows(q151, now))
+        assertEquals("далі світло 13:30–15:00 · 19:30–21:00", Dtek.windowsText(q151, now))
+        assertEquals("сьогодні світла вже не буде", Dtek.windowsText(q151, 22 * 60))
+        assertEquals(6 * 60, Dtek.onMinutes(q151))
+        assertEquals(3 * 60 + 48, Dtek.onMinutes(q151, now))
+        assertEquals("сьогодні світла 6 год · ще 3 год 48 хв", Dtek.dayText(q151, now))
+        assertEquals("сьогодні світла 6 год", Dtek.dayText(q151, 22 * 60))
+        assertEquals("сьогодні світла 6 год", Dtek.dayText(q151, 0))
+        // Світло до кінця доби — «24:00»
+        val evening = IntArray(48) { if (it >= 44) Dtek.ON else Dtek.OFF }
+        assertEquals("далі світло 22:00–24:00", Dtek.windowsText(evening, 600))
+        assertEquals("45 хв", Dtek.duration(45))
+        assertEquals("1 год 30 хв", Dtek.duration(90))
+    }
+
     @Test
     fun outage() {
         val home = JSONObject().put("type", "2").put("end_date", "19:00 28.11.2026")

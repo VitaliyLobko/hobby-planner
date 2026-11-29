@@ -143,6 +143,52 @@ object Dtek {
         return Now(OFF, end, ON, head)
     }
 
+    /** Хвилина доби → «13:30»; кінець доби — «24:00». */
+    private fun hm(min: Int) = String.format(java.util.Locale.ROOT, "%02d:%02d", min / 60, min % 60)
+
+    /** Проміжки «світло є» [початок, кінець) у хвилинах, що починаються після from (поточний — не береться). */
+    fun windows(slots: IntArray, from: Int): List<Pair<Int, Int>> {
+        val out = mutableListOf<Pair<Int, Int>>()
+        var s = 0
+        while (s < 48) {
+            if (slots[s] != ON) { s++; continue }
+            var e = s
+            while (e < 48 && slots[e] == ON) e++
+            if (s * 30 > from) out += s * 30 to e * 30
+            s = e
+        }
+        return out
+    }
+
+    /** «далі світло 13:30–15:00 · 19:30–21:00»; сьогодні вже не буде — так і пишемо. */
+    fun windowsText(slots: IntArray, from: Int, max: Int = 2): String {
+        val w = windows(slots, from)
+        if (w.isEmpty()) return "сьогодні світла вже не буде"
+        return "далі світло " + w.take(max).joinToString(" · ") { (a, b) -> "${hm(a)}–${hm(b)}" }
+    }
+
+    /** Хвилин зі світлом від from до кінця доби (півгодину, що йде, — лише залишок). */
+    fun onMinutes(slots: IntArray, from: Int = 0): Int =
+        (0 until 48).sumOf { s -> if (slots[s] == ON) (minOf(s * 30 + 30, 24 * 60) - maxOf(s * 30, from)).coerceAtLeast(0) else 0 }
+
+    /** «6 год», «1 год 30 хв», «45 хв». */
+    fun duration(min: Int): String {
+        val h = min / 60
+        val m = min % 60
+        return when {
+            h == 0 -> "$m хв"
+            m == 0 -> "$h год"
+            else -> "$h год $m хв"
+        }
+    }
+
+    /** «сьогодні світла 6 год · ще 3 год 48 хв»; більше не буде — без «ще». */
+    fun dayText(slots: IntArray, from: Int): String {
+        val all = onMinutes(slots)
+        val left = onMinutes(slots, from)
+        return "сьогодні світла ${duration(all)}" + if (left in 1 until all) " · ще ${duration(left)}" else ""
+    }
+
     /** "GPV4.2" → "4.2". */
     fun groupName(g: String) = g.removePrefix("GPV")
 }

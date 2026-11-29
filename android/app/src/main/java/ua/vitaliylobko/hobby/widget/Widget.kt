@@ -81,9 +81,13 @@ abstract class Widget : AppWidgetProvider() {
         const val ACTION_PREV = "ua.vitaliylobko.hobby.widget.PREV"
         const val ACTION_NEXT = "ua.vitaliylobko.hobby.widget.NEXT"
 
-        // Нижче цих висот (dp) крапки й легенда графіка не вміщаються — ховаємо
+        // Нижче цих висот (dp) рядок не вміщається — ховаємо; що важливіше, те з'являється раніше
         private const val DOTS_MIN_H = 150
+        private const val WINDOWS_MIN_H = 160
+        private const val TOMORROW_MIN_H = 170
         private const val LEGEND_MIN_H = 185
+        // Легенда разом із «завтра» — ще на рядок вище
+        private const val LEGEND_WITH_TOMORROW_MIN_H = 215
 
         /** Стрілка свого віджета: data з id — інакше Android вважає інтенти однаковими й усім дає id останнього. */
         private fun arrow(c: Context, id: Int, action: String) = PendingIntent.getBroadcast(
@@ -164,7 +168,7 @@ abstract class Widget : AppWidgetProvider() {
             v.setTextViewText(R.id.stamp, Store.error(c) ?: if (at0 > 0) "оновлено ${SimpleDateFormat("HH:mm", Locale.ROOT).format(Date(at0))}" else "")
             if (addrs.isEmpty()) return v
             head(c, v, id, addrs[0], h)
-            hero(c, v, line(c, addrs[0], at), at, w, h >= LEGEND_MIN_H)
+            hero(c, v, line(c, addrs[0], at), at, w, h)
             return v
         }
 
@@ -186,7 +190,7 @@ abstract class Widget : AppWidgetProvider() {
             v.setOnClickPendingIntent(R.id.next, arrow(c, id, ACTION_NEXT))
         }
 
-        private fun hero(c: Context, v: RemoteViews, l: Line, at: ZonedDateTime, w: Int, legend: Boolean) {
+        private fun hero(c: Context, v: RemoteViews, l: Line, at: ZonedDateTime, w: Int, h: Int) {
             val n = l.now
             val state = n?.state ?: Dtek.ON
             // «ЧЕРГА» — підписом у плитці, тут лише номер
@@ -207,10 +211,23 @@ abstract class Widget : AppWidgetProvider() {
                 v.setChronometerCountDown(R.id.hero_timer, true)
             }
             val slots = l.today
+            val minute = at.withZoneSameInstant(Dtek.ZONE).let { it.hour * 60 + it.minute }
             v.setViewVisibility(R.id.graph, if (slots == null) View.GONE else View.VISIBLE)
+            v.setViewVisibility(R.id.hero_windows, if (slots != null && h >= WINDOWS_MIN_H) View.VISIBLE else View.GONE)
+            v.setViewVisibility(R.id.day, if (slots == null) View.GONE else View.VISIBLE)
+            val tomorrow = l.tomorrow?.takeIf { h >= TOMORROW_MIN_H }
+            v.setViewVisibility(R.id.tomorrow, if (tomorrow == null) View.GONE else View.VISIBLE)
             if (slots != null) {
+                v.setTextViewText(R.id.hero_windows, Dtek.windowsText(slots, minute))
+                v.setTextViewText(R.id.day, Dtek.dayText(slots, minute))
+                val legend = h >= (if (tomorrow != null) LEGEND_WITH_TOMORROW_MIN_H else LEGEND_MIN_H)
                 val (light, dark) = Strip.blocks(c, slots, at, w, legend)
                 v.setIcon(R.id.graph, "setImageIcon", light, dark)
+            }
+            if (tomorrow != null) {
+                // Підпис «завтра» — 40 dp зліва
+                val (light, dark) = Strip.thinBlocks(c, tomorrow, w - 40)
+                v.setIcon(R.id.graph_tomorrow, "setImageIcon", light, dark)
             }
             v.setContentDescription(R.id.hero, "${l.addr.title}, черга ${Dtek.groupName(l.addr.group)}: ${l.text}")
         }
