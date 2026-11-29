@@ -14,7 +14,7 @@ import android.widget.TextView
 
 /**
  * Яка адреса на цьому віджеті головна (крупно). Лаунчер відкриває при додаванні й «Налаштувати»,
- * застосунок — з «На екрані» (у Nova «Налаштувати» немає). Інші адреси йдуть рядками нижче, як і були.
+ * застосунок — з «На екрані» (у Nova «Налаштувати» немає). Далі адреси перемикають стрілки на віджеті.
  */
 class ConfigActivity : Activity() {
 
@@ -59,7 +59,7 @@ class ConfigActivity : Activity() {
                 setTextColor(getColor(R.color.text))
             })
             addView(TextView(this@ConfigActivity).apply {
-                text = if (addrs.isEmpty()) "Адрес ще немає — додай у застосунку, потім вибери тут." else "Вибрана — крупно, з відліком і графіком; решта — рядками нижче."
+                text = if (addrs.isEmpty()) "Адрес ще немає — додай у застосунку, потім вибери тут." else "Вибрана — крупно, з відліком і графіком; до інших — стрілками ◀ ▶ на самому віджеті."
                 textSize = 14f
                 setTextColor(getColor(R.color.muted))
             })

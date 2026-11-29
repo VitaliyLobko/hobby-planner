@@ -97,40 +97,100 @@ object Strip {
         b
     }
 
-    fun blocks(c: Context, slots: IntArray, now: ZonedDateTime?, wDp: Int) = pair(c) { t ->
+    /** Підписи годин на віджеті — кожні 4: 0, 4 … 24. */
+    private const val HOURS_STEP = 4
+
+    // Що вже минуло — блідіше (тло картки просвічує)
+    private const val PAST_ALPHA = 90
+
+    /**
+     * Віджет: 24 години по дві половинки; минуле блідіше; риска з ▲ і «зараз» на поточній хвилині;
+     * години кожні 4 (та, що під «зараз», ховається); legend — рядок «є світло / можливо / немає».
+     */
+    fun blocks(c: Context, slots: IntArray, now: ZonedDateTime?, wDp: Int, legend: Boolean) = pair(c) { t ->
         val d = t.resources.displayMetrics.density
-        val b = bmp(t, wDp, 28)
+        val lab = label(t)
+        val top = 4 * d
+        val h = 12 * d
+        val mark = 6 * d
+        val hoursY = top + h + mark + lab.textSize
+        val legendY = hoursY + 5 * d + lab.textSize
+        val b = bmp(t, wDp, ((if (legend) legendY else hoursY) / d).toInt() + 4)
         val cv = Canvas(b)
         val fill = Paint(Paint.ANTI_ALIAS_FLAG)
         val col = colors(t)
-        val lab = label(t)
         val gap = 2 * d
-        val top = 3 * d
-        val h = 12 * d
         val w = (b.width - 23 * gap) / 24f
-        val cur = minute(now)?.div(60)
+        val m = minute(now)
         for (i in 0 until 24) {
             val x = i * (w + gap)
-            if (i == cur) {
-                fill.color = t.getColor(R.color.text)
-                cv.drawRoundRect(RectF(x - 2 * d, top - 2 * d, x + w + 2 * d, top + h + 2 * d), 5 * d, 5 * d, fill)
-            }
+            fill.alpha = 255
+            fill.color = col[slots[i * 2]]
+            if (m != null && (i + 1) * 60 <= m) fill.alpha = PAST_ALPHA
             // Дві половинки години: ліва — перші 30 хв
             cv.save()
             cv.clipRect(x, top, x + w / 2, top + h)
-            fill.color = col[slots[i * 2]]
             cv.drawRoundRect(RectF(x, top, x + w, top + h), 3 * d, 3 * d, fill)
             cv.restore()
+            val a = fill.alpha
+            fill.color = col[slots[i * 2 + 1]]
+            fill.alpha = a
             cv.save()
             cv.clipRect(x + w / 2, top, x + w, top + h)
-            fill.color = col[slots[i * 2 + 1]]
             cv.drawRoundRect(RectF(x, top, x + w, top + h), 3 * d, 3 * d, fill)
             cv.restore()
         }
-        for (hh in 0..24 step 6) {
-            val x = if (hh == 24) b.width - lab.measureText("24") / 2 else (hh * (w + gap)).coerceAtLeast(lab.measureText("0") / 2)
-            cv.drawText("$hh", x, top + h + 3 * d + lab.textSize, lab)
+        fill.alpha = 255
+        val ink = t.getColor(R.color.text)
+        val nowLab = Paint(lab).apply {
+            color = ink
+            isFakeBoldText = true
         }
+        val nowText = "зараз"
+        var nowX: Float? = null
+        if (m != null) {
+            val x = (m / 60) * (w + gap) + (m % 60) / 60f * w
+            fill.color = t.getColor(R.color.surface)
+            cv.drawRoundRect(RectF(x - 2.5f * d, top - 3 * d, x + 2.5f * d, top + h + 2 * d), 2 * d, 2 * d, fill)
+            fill.color = ink
+            cv.drawRoundRect(RectF(x - 1f * d, top - 3 * d, x + 1f * d, top + h + 2 * d), d, d, fill)
+            val tri = android.graphics.Path().apply {
+                moveTo(x, top + h + 1 * d)
+                lineTo(x + 4 * d, top + h + mark)
+                lineTo(x - 4 * d, top + h + mark)
+                close()
+            }
+            cv.drawPath(tri, fill)
+            val half = nowLab.measureText(nowText) / 2
+            nowX = x.coerceIn(half, b.width - half)
+        }
+        for (hh in 0..24 step HOURS_STEP) {
+            val half = lab.measureText("$hh") / 2
+            val x = (hh * (w + gap) - gap / 2).coerceIn(half, b.width - half)
+            // Не налазити на «зараз»
+            if (nowX != null && kotlin.math.abs(x - nowX) < half + nowLab.measureText(nowText) / 2 + 3 * d) continue
+            cv.drawText("$hh", x, hoursY, lab)
+        }
+        nowX?.let { cv.drawText(nowText, it, hoursY, nowLab) }
+        if (legend) drawLegend(t, cv, slots, legendY, d)
         b
+    }
+
+    /** Легенда кольорів; «можливо» — лише коли воно є в графіку. */
+    private fun drawLegend(t: Context, cv: Canvas, slots: IntArray, y: Float, d: Float) {
+        val col = colors(t)
+        val text = Paint(label(t)).apply { textAlign = Paint.Align.LEFT }
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        val items = listOf(Dtek.ON to "є світло", Dtek.MAYBE to "можливо", Dtek.OFF to "немає")
+            .filter { it.first != Dtek.MAYBE || Dtek.MAYBE in slots }
+        var x = 0f
+        val sq = 8 * d
+        for ((st, s) in items) {
+            fill.color = col[st]
+            cv.drawRoundRect(RectF(x, y - sq + d, x + sq, y + d), 2 * d, 2 * d, fill)
+            x += sq + 4 * d
+            cv.drawText(s, x, y, text)
+            x += text.measureText(s) + 12 * d
+        }
     }
 }

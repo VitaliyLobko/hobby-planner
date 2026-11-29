@@ -2,8 +2,10 @@
 <resources>
     <string name="app_name">Світло</string>
     <string name="widget_tablo">Світло</string>
-    <string name="widget_tablo_desc">Великий відлік до зміни, черга плиткою, 24 години блоками</string>
+    <string name="widget_tablo_desc">Великий відлік до зміни, черга плиткою, 24 години блоками; стрілками — між адресами</string>
     <string name="empty">Додай адресу — тап сюди</string>
     <string name="refresh">Оновити</string>
+    <string name="prev_addr">Попередня адреса</string>
+    <string name="next_addr">Наступна адреса</string>
     <string name="queue_caps">ЧЕРГА</string>
 </resources>

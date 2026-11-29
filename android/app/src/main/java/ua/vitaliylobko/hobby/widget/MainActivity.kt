@@ -27,11 +27,31 @@ class MainActivity : Activity() {
 
     private var listener: SharedPreferences.OnSharedPreferenceChangeListener? = null
 
+    // Номер останньої збірки на GitHub: null — ще не знаємо, -1 — не вдалося перевірити
+    private var latest: Int? = null
+    private var checking = false
+
     // Прийшов графік чи помилка — екран перемальовується сам
     override fun onStart() {
         super.onStart()
         listener = Store.listen(this) { runOnUiThread { render() } }
         render()
+        if (latest == null) checkUpdate()
+    }
+
+    /** Раз на відкриття екрана, у фоні: мережа з головного потоку заборонена. */
+    private fun checkUpdate() {
+        if (checking) return
+        checking = true
+        render()
+        Thread {
+            val n = runCatching { Updates.latest() }.getOrNull() ?: -1
+            runOnUiThread {
+                latest = n
+                checking = false
+                if (!isFinishing) render()
+            }
+        }.start()
     }
 
     override fun onStop() {
@@ -122,7 +142,7 @@ class MainActivity : Activity() {
                     }, lp(6))
                 }, lp(if (i == 0) 0 else 12))
             }
-            if (addrs.size > 3) addView(text("На віджеті — головна й ще одна-дві адреси, решта лише тут.", 13f, R.color.muted), lp(8))
+            if (addrs.size > 1) addView(text("На віджеті — стрілками ◀ ▶ між усіма адресами; у кожного віджета своя.", 13f, R.color.muted), lp(8))
             for (r in Dtek.Region.entries) addView(button("+ Адреса · ${r.city}") {
                 startActivity(Intent(this@MainActivity, PickActivity::class.java).putExtra(PickActivity.EXTRA_REGION, r.id))
             }, lp(10))
@@ -149,6 +169,8 @@ class MainActivity : Activity() {
             Store.error(this@MainActivity)?.let { addView(text(it, 14f, R.color.off_text), lp(4)) }
             if (addrs.isNotEmpty()) addView(button("Оновити зараз") { Widget.refreshNow(this@MainActivity) }, lp(6))
             addView(text("Графік — з дзеркала сайту ДТЕК (outage-data-ua на GitHub; воно забирає його кожні кілька хвилин). Віджет бере його раз на 15 хвилин — частіше Android не дає — і тапом по ⟳. Відлік тікає сам, а в момент зміни стану віджет перемальовується одразу. Аварійні й планові роботи на будинку — із сайту ДТЕК, коли він пускає (відкрий «+ Адреса» того ж міста, щоб оновити доступ).", 13f, R.color.muted), lp(10))
+
+            versionBlock(this)
         }
         val old = (findViewById<ViewGroup>(android.R.id.content)?.getChildAt(0) as? ScrollView)?.scrollY ?: 0
         val page = ScrollView(this).apply {
@@ -164,4 +186,28 @@ class MainActivity : Activity() {
     }
 
     private fun version(): String = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: ""
+
+    private fun code(): Int = runCatching { packageManager.getPackageInfo(packageName, 0).longVersionCode.toInt() }.getOrDefault(0)
+
+    /** Встановлено / остання на GitHub; нова — «Завантажити»: браузер качає APK, Android ставить поверх (ключ той самий). */
+    private fun versionBlock(box: LinearLayout) = with(box) {
+        addView(caption("Версія"))
+        addView(text("Встановлено: ${version()}", 15f))
+        val n = latest
+        when {
+            checking -> addView(text("Перевіряю, чи є нова…", 14f, R.color.muted), lp(4))
+            n == null || n < 0 -> {
+                addView(text("Не вдалося перевірити — немає зв’язку з GitHub", 14f, R.color.muted), lp(4))
+                addView(button("Перевірити ще раз") { checkUpdate() }, lp(6))
+            }
+            n > code() -> {
+                addView(text("Є нова: 0.1.$n", 15f, R.color.on_text, bold = true), lp(4))
+                addView(button("Завантажити 0.1.$n") {
+                    startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(Updates.APK)))
+                }, lp(6))
+                addView(text("Відкрий завантажений файл і встанови поверх — адреси й віджети лишаться.", 13f, R.color.muted), lp(4))
+            }
+            else -> addView(text("✓ Це остання версія", 14f, R.color.muted), lp(4))
+        }
+    }
 }

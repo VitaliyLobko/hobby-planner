@@ -47,6 +47,19 @@ object Store {
         prefs(c).edit().apply { for (id in widgetIds) remove("w:$id") }.apply()
     }
 
+    /** Сусідня адреса по колу (step −1 / +1) у порядку застосунку; збережена зникла — рахуємо від першої. */
+    fun nextId(ids: List<String>, cur: String?, step: Int): String? {
+        if (ids.isEmpty()) return null
+        val i = ids.indexOf(cur).coerceAtLeast(0)
+        return ids[Math.floorMod(i + step, ids.size)]
+    }
+
+    /** Стрілка на віджеті: головною стає сусідня адреса. */
+    fun stepWidgetAddr(c: Context, widgetId: Int, step: Int) {
+        val ids = addrs(c).map { it.id }
+        nextId(ids, widgetAddr(c, widgetId), step)?.let { setWidgetAddr(c, widgetId, it) }
+    }
+
     /** Адреси для віджета: його головна першою, решта — як у застосунку. */
     fun addrsFor(c: Context, widgetId: Int): List<Addr> {
         val list = addrs(c)

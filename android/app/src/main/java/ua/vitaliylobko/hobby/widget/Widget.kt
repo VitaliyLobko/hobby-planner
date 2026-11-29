@@ -7,6 +7,7 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.View
@@ -27,7 +28,7 @@ class TabloWidget : Widget()
 
 /**
  * Головна адреса віджета — крупно: стан чипом, живий відлік (системний Chronometer, без оновлень),
- * черга плиткою, 24 години блоками на сьогодні; ще одна адреса — рядком з чергою.
+ * черга плиткою, 24 години блоками на сьогодні; стрілки ◀ ▶ перемикають адреси по колу.
  */
 abstract class Widget : AppWidgetProvider() {
 
@@ -58,6 +59,14 @@ abstract class Widget : AppWidgetProvider() {
         super.onReceive(context, intent)
         when (intent.action) {
             ACTION_REFRESH -> refreshNow(context)
+            // Стрілка: графіки всіх адрес уже є (воркер бере для всіх) — лише перемалювати цей віджет
+            ACTION_PREV, ACTION_NEXT -> {
+                val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+                if (id == AppWidgetManager.INVALID_APPWIDGET_ID) return
+                Store.stepWidgetAddr(context, id, if (intent.action == ACTION_NEXT) 1 else -1)
+                val m = AppWidgetManager.getInstance(context)
+                m.updateAppWidget(id, views(context, m, id))
+            }
             // Настав час зміни стану: перемалювати одразу, графік уже є
             ACTION_TICK -> {
                 updateAll(context)
@@ -69,6 +78,20 @@ abstract class Widget : AppWidgetProvider() {
     companion object {
         const val ACTION_REFRESH = "ua.vitaliylobko.hobby.widget.REFRESH"
         const val ACTION_TICK = "ua.vitaliylobko.hobby.widget.TICK"
+        const val ACTION_PREV = "ua.vitaliylobko.hobby.widget.PREV"
+        const val ACTION_NEXT = "ua.vitaliylobko.hobby.widget.NEXT"
+
+        // Нижче цих висот (dp) крапки й легенда графіка не вміщаються — ховаємо
+        private const val DOTS_MIN_H = 150
+        private const val LEGEND_MIN_H = 185
+
+        /** Стрілка свого віджета: data з id — інакше Android вважає інтенти однаковими й усім дає id останнього. */
+        private fun arrow(c: Context, id: Int, action: String) = PendingIntent.getBroadcast(
+            c, id,
+            Intent(c, TabloWidget::class.java).setAction(action).setData(Uri.parse("svitlo://widget/$id/$action"))
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
 
         // Відповідь сайту про поточне відключення старша — не віримо: могло вже скінчитись чи початись інше
         private const val HOME_FRESH_MS = 2 * 60 * 60 * 1000L
@@ -124,43 +147,48 @@ abstract class Widget : AppWidgetProvider() {
             else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t, pi)
         }
 
-        private fun stateColor(state: Int) = when (state) {
-            Dtek.OFF -> R.color.text
-            Dtek.MAYBE -> R.color.maybe_text
-            else -> R.color.on_text
-        }
-
         fun views(c: Context, m: AppWidgetManager, id: Int): RemoteViews {
             val v = RemoteViews(c.packageName, R.layout.widget_tablo)
             val at = ZonedDateTime.now(Dtek.ZONE)
             val addrs = Store.addrsFor(c, id)
-            // Ширина віджета в портреті — мінімальна з опцій; мінус відступи макета
-            val w = (m.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH).takeIf { it > 0 } ?: 300) - 26
+            // Ширина віджета в портреті — мінімальна з опцій; мінус відступи макета. Висота в портреті — максимальна
+            val opts = m.getAppWidgetOptions(id)
+            val w = (opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH).takeIf { it > 0 } ?: 300) - 26
+            val h = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT).takeIf { it > 0 } ?: 200
             v.setViewVisibility(R.id.empty, if (addrs.isEmpty()) View.VISIBLE else View.GONE)
             v.setViewVisibility(R.id.hero, if (addrs.isEmpty()) View.GONE else View.VISIBLE)
+            v.setViewVisibility(R.id.head, if (addrs.isEmpty()) View.GONE else View.VISIBLE)
             v.setOnClickPendingIntent(R.id.root, PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
             v.setOnClickPendingIntent(R.id.refresh, PendingIntent.getBroadcast(c, 1, Intent(c, TabloWidget::class.java).setAction(ACTION_REFRESH), PendingIntent.FLAG_IMMUTABLE))
             val at0 = Store.at(c)
             v.setTextViewText(R.id.stamp, Store.error(c) ?: if (at0 > 0) "оновлено ${SimpleDateFormat("HH:mm", Locale.ROOT).format(Date(at0))}" else "")
-            val a = addrs.getOrNull(1)
-            v.setViewVisibility(R.id.row1, if (a == null) View.GONE else View.VISIBLE)
             if (addrs.isEmpty()) return v
-            hero(c, v, line(c, addrs[0], at), at, w)
-            if (a != null) {
-                val l = line(c, a, at)
-                v.setTextViewText(R.id.row1_group, Dtek.groupName(a.group))
-                v.setTextViewText(R.id.row1_title, a.title)
-                v.setTextViewText(R.id.row1_state, l.text.replace("Світло є", "є").replace("Немає світла", "немає"))
-                v.setColorStateList(R.id.row1_state, "setTextColor", stateColor(l.now?.state ?: Dtek.ON))
-                v.setContentDescription(R.id.row1, "${a.title}, черга ${Dtek.groupName(a.group)}: ${l.text}")
-            }
+            head(c, v, id, addrs[0], h)
+            hero(c, v, line(c, addrs[0], at), at, w, h >= LEGEND_MIN_H)
             return v
         }
 
-        private fun hero(c: Context, v: RemoteViews, l: Line, at: ZonedDateTime, w: Int) {
+        /** Рядок адреси: стрілки, номер «2/3» і крапки — лише коли адрес більше однієї. */
+        private fun head(c: Context, v: RemoteViews, id: Int, main: Store.Addr, h: Int) {
+            val ids = Store.addrs(c).map { it.id }
+            val many = ids.size > 1
+            val pos = ids.indexOf(main.id).coerceAtLeast(0)
+            v.setTextViewText(R.id.hero_title, main.title)
+            val arrows = if (many) View.VISIBLE else View.GONE
+            v.setViewVisibility(R.id.prev, arrows)
+            v.setViewVisibility(R.id.next, arrows)
+            v.setViewVisibility(R.id.count, arrows)
+            v.setViewVisibility(R.id.dots, if (many && h >= DOTS_MIN_H) View.VISIBLE else View.GONE)
+            if (!many) return
+            v.setTextViewText(R.id.count, "${pos + 1}/${ids.size}")
+            v.setTextViewText(R.id.dots, ids.indices.joinToString(" ") { if (it == pos) "●" else "○" })
+            v.setOnClickPendingIntent(R.id.prev, arrow(c, id, ACTION_PREV))
+            v.setOnClickPendingIntent(R.id.next, arrow(c, id, ACTION_NEXT))
+        }
+
+        private fun hero(c: Context, v: RemoteViews, l: Line, at: ZonedDateTime, w: Int, legend: Boolean) {
             val n = l.now
             val state = n?.state ?: Dtek.ON
-            v.setTextViewText(R.id.hero_title, l.addr.title)
             // «ЧЕРГА» — підписом у плитці, тут лише номер
             v.setTextViewText(R.id.hero_group, Dtek.groupName(l.addr.group))
             v.setTextViewText(R.id.hero_next, n?.let { Dtek.next(it, at) } ?: "")
@@ -181,7 +209,7 @@ abstract class Widget : AppWidgetProvider() {
             val slots = l.today
             v.setViewVisibility(R.id.graph, if (slots == null) View.GONE else View.VISIBLE)
             if (slots != null) {
-                val (light, dark) = Strip.blocks(c, slots, at, w)
+                val (light, dark) = Strip.blocks(c, slots, at, w, legend)
                 v.setIcon(R.id.graph, "setImageIcon", light, dark)
             }
             v.setContentDescription(R.id.hero, "${l.addr.title}, черга ${Dtek.groupName(l.addr.group)}: ${l.text}")
