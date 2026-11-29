@@ -201,14 +201,6 @@ abstract class Widget : AppWidgetProvider() {
             v.setInt(R.id.chip, "setBackgroundResource", if (state == Dtek.OFF) R.drawable.chip_off else R.drawable.chip_on)
             v.setColorStateList(R.id.hero_state, "setTextColor", if (state == Dtek.OFF) R.color.chip_off_text else R.color.chip_on_text)
             v.setImageViewResource(R.id.hero_icon, if (state == Dtek.OFF) R.drawable.ic_bulb_off_chip else R.drawable.ic_bulb_chip)
-            // Рамка кольору стану — видно здалеку; стану не знаємо (графіка немає) — без рамки, щоб не обманювати
-            val frame = when (n?.state) {
-                null -> R.drawable.widget_bg
-                Dtek.OFF -> R.drawable.widget_bg_off
-                Dtek.MAYBE -> R.drawable.widget_bg_maybe
-                else -> R.drawable.widget_bg_on
-            }
-            v.setInt(R.id.root, "setBackgroundResource", frame)
             // Відлік — до зміни, лише якщо вона сьогодні-завтра; Chronometer тікає сам
             val left = n?.until?.let { it.toInstant().toEpochMilli() - System.currentTimeMillis() }
             val show = left != null && left in 0..36 * 60 * 60 * 1000L
