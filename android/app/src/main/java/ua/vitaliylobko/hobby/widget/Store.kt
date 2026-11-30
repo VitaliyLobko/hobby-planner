@@ -116,6 +116,20 @@ object Store {
         prefs(c).edit().putString("token:${r.id}", token).apply()
     }
 
+    /** Попереджати сповіщенням за 15 хв до відключення — для всіх адрес. */
+    fun warn(c: Context): Boolean = prefs(c).getBoolean("warn", false)
+
+    fun setWarn(c: Context, on: Boolean) {
+        prefs(c).edit().putBoolean("warn", on).apply()
+    }
+
+    /** До якого відключення (мс) уже попередили — щоб не вдруге. */
+    fun warned(c: Context): Long = prefs(c).getLong("warned", 0L)
+
+    fun setWarned(c: Context, until: Long) {
+        prefs(c).edit().putLong("warned", until).apply()
+    }
+
     fun at(c: Context): Long = prefs(c).getLong("at", 0L)
 
     fun error(c: Context): String? = prefs(c).getString("error", null)

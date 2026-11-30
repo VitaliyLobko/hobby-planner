@@ -30,6 +30,11 @@ object Dtek {
     const val ON = 0
     const val MAYBE = 1
     const val OFF = 2
+    /** Лише для шкали: відключення з сайту (аварійне чи планові роботи) поверх графіка. */
+    const val OUTAGE = 3
+
+    /** За скільки хвилин до відключення попереджати. */
+    const val WARN_MINUTES = 15L
 
     /** Значення години → дві півгодини. Невідоме — «світло є»: краще не лякати. */
     fun halves(v: String): Pair<Int, Int> = when (v) {
@@ -114,11 +119,25 @@ object Dtek {
         return "$verb$day о ${u.format(HM)}"
     }
 
+    /** «о 12:25», «завтра о 06:00» — коли зміниться, коротко (поруч із «до світла»); null — далі графіка немає. */
+    fun short(n: Now, at: ZonedDateTime): String? {
+        val u = n.until?.withZoneSameInstant(ZONE) ?: return null
+        val day = if (u.toLocalDate() == at.withZoneSameInstant(ZONE).toLocalDate()) "" else "завтра "
+        return "${day}о ${u.format(HM)}"
+    }
+
     /** Підпис під відліком. */
     fun left(n: Now): String = when {
         n.state == OFF -> "до світла"
         n.then == OFF -> "до відключення"
+        n.then == MAYBE -> "до можливого відключення"
         else -> "до зміни"
+    }
+
+    /** Коли попередити: за WARN_MINUTES до того, як світло (чи «можливо») зміниться на «немає»; null — не буде. */
+    fun warnAt(n: Now?): ZonedDateTime? {
+        if (n == null || n.state == OFF || n.then != OFF) return null
+        return n.until?.minusMinutes(WARN_MINUTES)
     }
 
     /** «16:30» сьогодні, «завтра 06:00» — інший день. */
@@ -154,10 +173,10 @@ object Dtek {
         return (days * 24 * 60 + u.hour * 60 + u.minute).toInt().coerceAtLeast(0)
     }
 
-    /** Графік із відключенням поверх: півгодини від from до till, накриті більше ніж наполовину, — «немає». */
+    /** Графік із відключенням поверх: півгодини від from до till, накриті більше ніж наполовину, — OUTAGE. */
     fun cut(slots: IntArray, from: Int, till: Int): IntArray {
         if (till <= from) return slots
-        return IntArray(48) { s -> if (s * 30 + 30 > from && s * 30 + 15 < till) OFF else slots[s] }
+        return IntArray(48) { s -> if (s * 30 + 30 > from && s * 30 + 15 < till) OUTAGE else slots[s] }
     }
 
     /** Хвилина доби → «13:30»; кінець доби — «24:00». */

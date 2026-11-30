@@ -6,6 +6,8 @@
          (застосунок не з Play), SCHEDULE_EXACT_ALARM — для Android 12 -->
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+    <!-- Попередження за 15 хв до відключення; з Android 13 — дозвіл питаємо в застосунку -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:allowBackup="false"

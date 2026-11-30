@@ -1,11 +1,15 @@
 package ua.vitaliylobko.hobby.widget
 
+import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.graphics.Typeface
+import android.provider.Settings
 import android.view.Gravity
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -52,6 +56,46 @@ class MainActivity : Activity() {
                 if (!isFinishing) render()
             }
         }.start()
+    }
+
+    /** Дозвіл на сповіщення: дали — вмикаємо; відмовили назавжди — лише в налаштуваннях Android. */
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQ_NOTIFY) return
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) enableWarn()
+        else if (!shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) openNotifySettings()
+    }
+
+    private fun enableWarn() {
+        Store.setWarn(this, true)
+        Widget.updateAll(this)
+        // Сповіщення вимкнені для застосунку цілком — дозвіл є, а показувати Android не буде
+        if (!getSystemService(NotificationManager::class.java).areNotificationsEnabled()) openNotifySettings()
+    }
+
+    private fun openNotifySettings() {
+        startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+    }
+
+    /** Попередження за 15 хв до відключення: увімкнено — сказати й дати вимкнути; ні — кнопка з дозволом. */
+    private fun warnBlock(box: LinearLayout) = with(box) {
+        addView(caption("Сповіщення"))
+        val on = Store.warn(this@MainActivity)
+        val allowed = getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+        if (on && allowed) {
+            addView(text("✓ Попереджаю за ${Dtek.WARN_MINUTES} хв до відключення — за всіма адресами", 15f))
+            addView(button("Вимкнути") {
+                Store.setWarn(this@MainActivity, false)
+                Widget.updateAll(this@MainActivity)
+            }, lp(6))
+            return@with
+        }
+        if (on) addView(text("Сповіщення заборонені в налаштуваннях Android", 14f, R.color.off_text))
+        addView(button("Попереджати за ${Dtek.WARN_MINUTES} хв до відключення") {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) enableWarn()
+            else requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
+        }, lp(4))
+        addView(text("Працює, коли на екрані є віджет.", 13f, R.color.muted), lp(4))
     }
 
     override fun onStop() {
@@ -163,6 +207,8 @@ class MainActivity : Activity() {
                 }, lp(4))
             }
 
+            if (addrs.isNotEmpty()) warnBlock(this)
+
             addView(caption("Оновлення"))
             val at = Store.at(this@MainActivity)
             addView(text(if (at > 0) "Графік оновлено о ${SimpleDateFormat("HH:mm", Locale.ROOT).format(Date(at))}" else "Ще не оновлювався", 15f))
@@ -183,6 +229,10 @@ class MainActivity : Activity() {
         }
         setContentView(page)
         page.post { page.scrollTo(0, old) }
+    }
+
+    private companion object {
+        const val REQ_NOTIFY = 7
     }
 
     private fun version(): String = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: ""

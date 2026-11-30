@@ -72,6 +72,11 @@ abstract class Widget : AppWidgetProvider() {
                 updateAll(context)
                 refreshNow(context)
             }
+            // За 15 хв до відключення: сповіщення, а будильник — на наступне
+            ACTION_WARN -> {
+                Warn.fire(context)
+                updateAll(context)
+            }
         }
     }
 
@@ -80,13 +85,13 @@ abstract class Widget : AppWidgetProvider() {
         const val ACTION_TICK = "ua.vitaliylobko.hobby.widget.TICK"
         const val ACTION_PREV = "ua.vitaliylobko.hobby.widget.PREV"
         const val ACTION_NEXT = "ua.vitaliylobko.hobby.widget.NEXT"
+        const val ACTION_WARN = "ua.vitaliylobko.hobby.widget.WARN"
 
         // Нижче цих висот (dp) рядок не вміщається — ховаємо; що важливіше, те з'являється раніше
-        private const val DOTS_MIN_H = 150
         private const val WINDOWS_MIN_H = 160
         private const val TOMORROW_MIN_H = 170
         private const val LEGEND_MIN_H = 185
-        // Легенда разом із «завтра» — ще на рядок вище
+        // Легенда разом із рядком «завтра» — ще на рядок вище; «завтра графіка ще немає» — лише коли вміщаються обидва
         private const val LEGEND_WITH_TOMORROW_MIN_H = 215
 
         /** Стрілка свого віджета: data з id — інакше Android вважає інтенти однаковими й усім дає id останнього. */
@@ -148,16 +153,26 @@ abstract class Widget : AppWidgetProvider() {
             return Line(a, n, text, plan, till, today, tomorrow)
         }
 
-        /** Будильник на найближчу зміну стану — щоб віджет не чекав 15 хв. Точний, якщо Android дозволяє. */
+        /**
+         * Будильники: на найближчу зміну стану — щоб віджет не чекав 15 хв, і на попередження за 15 хв до відключення
+         * (коли сповіщення ввімкнені). Точні, якщо Android дозволяє.
+         */
         private fun alarm(c: Context) {
             if (allIds(c).isEmpty()) return
             val at = ZonedDateTime.now(Dtek.ZONE)
-            val next = Store.addrs(c).mapNotNull { line(c, it, at).now?.until }.minOrNull() ?: return
             val am = c.getSystemService(AlarmManager::class.java)
-            val pi = PendingIntent.getBroadcast(
-                c, 2, Intent(c, TabloWidget::class.java).setAction(ACTION_TICK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            val t = next.toInstant().toEpochMilli() + 5_000
+            val next = Store.addrs(c).mapNotNull { line(c, it, at).now?.until }.minOrNull()
+            if (next != null) set(am, next.toInstant().toEpochMilli() + 5_000, broadcast(c, 2, ACTION_TICK))
+            val warn = broadcast(c, 3, ACTION_WARN)
+            val t = if (Warn.enabled(c)) Warn.next(c, at) else null
+            if (t != null) set(am, t, warn) else am.cancel(warn)
+        }
+
+        private fun broadcast(c: Context, code: Int, action: String) = PendingIntent.getBroadcast(
+            c, code, Intent(c, TabloWidget::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+        private fun set(am: AlarmManager, t: Long, pi: PendingIntent) {
             if (am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t, pi)
             else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t, pi)
         }
@@ -178,13 +193,13 @@ abstract class Widget : AppWidgetProvider() {
             val at0 = Store.at(c)
             v.setTextViewText(R.id.stamp, Store.error(c) ?: if (at0 > 0) "оновлено ${SimpleDateFormat("HH:mm", Locale.ROOT).format(Date(at0))}" else "")
             if (addrs.isEmpty()) return v
-            head(c, v, id, addrs[0], h)
+            head(c, v, id, addrs[0])
             hero(c, v, line(c, addrs[0], at), at, w, h)
             return v
         }
 
-        /** Рядок адреси: стрілки, номер «2/3» і крапки — лише коли адрес більше однієї. */
-        private fun head(c: Context, v: RemoteViews, id: Int, main: Store.Addr, h: Int) {
+        /** Рядок адреси: стрілки й номер «2/3» — лише коли адрес більше однієї. */
+        private fun head(c: Context, v: RemoteViews, id: Int, main: Store.Addr) {
             val ids = Store.addrs(c).map { it.id }
             val many = ids.size > 1
             val pos = ids.indexOf(main.id).coerceAtLeast(0)
@@ -193,10 +208,8 @@ abstract class Widget : AppWidgetProvider() {
             v.setViewVisibility(R.id.prev, arrows)
             v.setViewVisibility(R.id.next, arrows)
             v.setViewVisibility(R.id.count, arrows)
-            v.setViewVisibility(R.id.dots, if (many && h >= DOTS_MIN_H) View.VISIBLE else View.GONE)
             if (!many) return
             v.setTextViewText(R.id.count, "${pos + 1}/${ids.size}")
-            v.setTextViewText(R.id.dots, ids.indices.joinToString(" ") { if (it == pos) "●" else "○" })
             v.setOnClickPendingIntent(R.id.prev, arrow(c, id, ACTION_PREV))
             v.setOnClickPendingIntent(R.id.next, arrow(c, id, ACTION_NEXT))
         }
@@ -206,8 +219,10 @@ abstract class Widget : AppWidgetProvider() {
             val state = n?.state ?: Dtek.ON
             // «ЧЕРГА» — підписом у плитці, тут лише номер
             v.setTextViewText(R.id.hero_group, Dtek.groupName(l.addr.group))
-            v.setTextViewText(R.id.hero_next, n?.let { Dtek.next(it, at) } ?: "")
-            v.setTextViewText(R.id.hero_left, n?.let { Dtek.left(it) } ?: "")
+            // «до світла · о 12:25»: головне — коли, жовтим, якщо світло дадуть
+            v.setTextViewText(R.id.hero_next, n?.let { Dtek.short(it, at) } ?: "")
+            v.setTextViewText(R.id.hero_left, n?.let { "${Dtek.left(it)} ·" } ?: "")
+            v.setColorStateList(R.id.hero_next, "setTextColor", if (n?.then == Dtek.ON) R.color.on_text else R.color.text)
             v.setTextViewText(R.id.hero_state, (if (n != null) Dtek.head(n) else l.text).uppercase())
             v.setInt(R.id.chip, "setBackgroundResource", if (state == Dtek.OFF) R.drawable.chip_off else R.drawable.chip_on)
             v.setColorStateList(R.id.hero_state, "setTextColor", if (state == Dtek.OFF) R.color.chip_off_text else R.color.chip_on_text)
@@ -227,13 +242,18 @@ abstract class Widget : AppWidgetProvider() {
             v.setViewVisibility(R.id.hero_windows, if (slots != null && h >= WINDOWS_MIN_H) View.VISIBLE else View.GONE)
             v.setViewVisibility(R.id.day, if (slots == null) View.GONE else View.VISIBLE)
             val tomorrow = l.tomorrow?.takeIf { h >= TOMORROW_MIN_H }
-            v.setViewVisibility(R.id.tomorrow, if (tomorrow == null) View.GONE else View.VISIBLE)
+            // Завтрашнього ДТЕК ще не дав — так і кажемо, а не лишаємо порожньо (коли місця на це й легенду вистачає)
+            val none = tomorrow == null && slots != null && h >= LEGEND_WITH_TOMORROW_MIN_H
+            v.setViewVisibility(R.id.tomorrow, if (tomorrow != null || none) View.VISIBLE else View.GONE)
+            v.setViewVisibility(R.id.graph_tomorrow, if (tomorrow != null) View.VISIBLE else View.GONE)
+            v.setViewVisibility(R.id.tomorrow_none, if (none) View.VISIBLE else View.GONE)
             if (slots != null) {
                 val plan = l.plan ?: slots
                 v.setTextViewText(R.id.hero_windows, Dtek.windowsText(plan, minute, l.till))
                 v.setTextViewText(R.id.day, Dtek.dayText(plan, minute, l.till))
-                val legend = h >= (if (tomorrow != null) LEGEND_WITH_TOMORROW_MIN_H else LEGEND_MIN_H)
-                val (light, dark) = Strip.blocks(c, slots, at, w, legend)
+                val legend = h >= (if (tomorrow != null || none) LEGEND_WITH_TOMORROW_MIN_H else LEGEND_MIN_H)
+                val outage = if (n?.head == "Планові роботи") "планові роботи" else "аварійне"
+                val (light, dark) = Strip.blocks(c, slots, at, w, legend, outage)
                 v.setIcon(R.id.graph, "setImageIcon", light, dark)
             }
             if (tomorrow != null) {

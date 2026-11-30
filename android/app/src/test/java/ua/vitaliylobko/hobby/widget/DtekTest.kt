@@ -57,6 +57,20 @@ class DtekTest {
         val on = Dtek.now(days, at(23, 40))!!
         assertEquals("вимкнуть завтра о 00:00", Dtek.next(on, at(23, 40)))
         assertEquals("до відключення", Dtek.left(on))
+        assertEquals("о 07:00", Dtek.short(off, at(6, 10)))
+        assertEquals("завтра о 00:00", Dtek.short(on, at(23, 40)))
+        assertEquals("до можливого відключення", Dtek.left(Dtek.Now(Dtek.ON, at(9, 0), Dtek.MAYBE)))
+    }
+
+    @Test
+    fun warnAt() {
+        val days = Dtek.days(fact, "GPV4.2")
+        // Світло є до 06:00 — попередити о 05:45; світла немає — нема про що попереджати
+        assertEquals(at(5, 45), Dtek.warnAt(Dtek.now(days, at(3, 0))))
+        assertNull(Dtek.warnAt(Dtek.now(days, at(6, 10))))
+        // Далі «можливо», а не «немає» — не лякаємо
+        assertNull(Dtek.warnAt(Dtek.Now(Dtek.ON, at(9, 0), Dtek.MAYBE)))
+        assertNull(Dtek.warnAt(null))
     }
 
     /** Черга 15.1 за 29.11: світло 01:30–03:00, 07:30–09:00, 13:30–15:00, 19:30–21:00. */
@@ -100,10 +114,12 @@ class DtekTest {
         assertEquals("сьогодні світла 7 год 30 хв · ще 3 год 5 хв", Dtek.dayText(slots, from, till))
         // Без відключення — як за графіком
         assertEquals("далі світло 10:30–13:00 · 19:30–22:00", Dtek.windowsText(slots, from))
-        // Шкала: 10:30–12:30 «немає» (12:00–12:30 накрито на 25 хв), з 12:30 — світло, ранок не чіпаємо
+        // Шкала: від зараз до 12:30 — відключення (12:00–12:30 накрито на 25 хв), з 12:30 — світло, ранок не чіпаємо
         val shown = Dtek.cut(slots, from, till)
-        assertEquals(Dtek.OFF, shown[21])
-        assertEquals(Dtek.OFF, shown[24])
+        assertEquals(Dtek.OUTAGE, shown[19])
+        assertEquals(Dtek.OUTAGE, shown[21])
+        assertEquals(Dtek.OUTAGE, shown[24])
+        assertEquals(Dtek.OFF, shown[18])
         assertEquals(Dtek.ON, shown[25])
         assertEquals(Dtek.ON, shown[3])
         // Світло з'явилося посеред проміжку, який уже йде, — він теж «далі»

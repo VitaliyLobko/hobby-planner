@@ -27,7 +27,8 @@ object Strip {
         return c.createConfigurationContext(conf)
     }
 
-    private fun colors(c: Context) = intArrayOf(c.getColor(R.color.on), c.getColor(R.color.maybe), c.getColor(R.color.off))
+    private fun colors(c: Context) =
+        intArrayOf(c.getColor(R.color.on), c.getColor(R.color.maybe), c.getColor(R.color.off), c.getColor(R.color.outage))
 
     private fun label(c: Context) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 9f, c.resources.displayMetrics)
@@ -104,10 +105,11 @@ object Strip {
     private const val PAST_ALPHA = 90
 
     /**
-     * Віджет: 24 години по дві половинки; минуле блідіше; риска з ▲ і «зараз» на поточній хвилині;
-     * години кожні 4 (та, що під «зараз», ховається); legend — рядок «є світло / можливо / немає».
+     * Віджет: 24 години по дві половинки; минуле блідіше; риска з ▲ і часом «09:57» на поточній хвилині;
+     * години кожні 4 (та, що під часом, ховається); legend — рядок «є світло / можливо / немає / outage».
+     * outage — підпис відключення з сайту в легенді («аварійне», «планові роботи»).
      */
-    fun blocks(c: Context, slots: IntArray, now: ZonedDateTime?, wDp: Int, legend: Boolean) = pair(c) { t ->
+    fun blocks(c: Context, slots: IntArray, now: ZonedDateTime?, wDp: Int, legend: Boolean, outage: String = "аварійне") = pair(c) { t ->
         val d = t.resources.displayMetrics.density
         val lab = label(t)
         val top = 4 * d
@@ -128,7 +130,7 @@ object Strip {
             color = ink
             isFakeBoldText = true
         }
-        val nowText = "зараз"
+        val nowText = now?.withZoneSameInstant(Dtek.ZONE)?.format(HM).orEmpty()
         var nowX: Float? = null
         if (m != null) {
             val x = (m / 60) * (w + gap) + (m % 60) / 60f * w
@@ -154,7 +156,7 @@ object Strip {
             cv.drawText("$hh", x, hoursY, lab)
         }
         nowX?.let { cv.drawText(nowText, it, hoursY, nowLab) }
-        if (legend) drawLegend(t, cv, slots, legendY, d)
+        if (legend) drawLegend(t, cv, slots, legendY, d, outage)
         b
     }
 
@@ -189,13 +191,15 @@ object Strip {
         }
     }
 
-    /** Легенда кольорів; «можливо» — лише коли воно є в графіку. */
-    private fun drawLegend(t: Context, cv: Canvas, slots: IntArray, y: Float, d: Float) {
+    private val HM = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+
+    /** Легенда кольорів; «можливо» й відключення — лише коли вони є в графіку. */
+    private fun drawLegend(t: Context, cv: Canvas, slots: IntArray, y: Float, d: Float, outage: String) {
         val col = colors(t)
         val text = Paint(label(t)).apply { textAlign = Paint.Align.LEFT }
         val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-        val items = listOf(Dtek.ON to "є світло", Dtek.MAYBE to "можливо", Dtek.OFF to "немає")
-            .filter { it.first != Dtek.MAYBE || Dtek.MAYBE in slots }
+        val items = listOf(Dtek.ON to "є світло", Dtek.MAYBE to "можливо", Dtek.OFF to "немає", Dtek.OUTAGE to outage)
+            .filter { (it.first != Dtek.MAYBE && it.first != Dtek.OUTAGE) || it.first in slots }
         var x = 0f
         val sq = 8 * d
         for ((st, s) in items) {

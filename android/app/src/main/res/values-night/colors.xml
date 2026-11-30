@@ -10,6 +10,7 @@
     <color name="off">#4B515B</color>
     <color name="on_text">#FFC93D</color>
     <color name="maybe_text">#E8C66A</color>
+    <color name="outage">#C8473B</color>
     <color name="off_text">#FF6B6B</color>
     <color name="pill_bg">#3A3016</color>
     <color name="pill_text">#FFD668</color>
