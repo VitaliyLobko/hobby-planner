@@ -83,6 +83,38 @@ class DtekTest {
         assertEquals("1 год 30 хв", Dtek.duration(90))
     }
 
+    /** Черга 16.1 за 30.11: світло 01:30–04:00, 10:30–13:00, 19:30–22:00; аварійне до 12:25, зараз 09:57. */
+    @Test
+    fun windowsAfterOutage() {
+        val day = LocalDate.of(2026, 11, 30)
+        val off = (1..24).filter { it !in listOf(2, 3, 4, 11, 12, 13, 20, 21, 22) }.map { it to "no" } +
+            listOf(2 to "first", 11 to "first", 20 to "first")
+        val slots = Dtek.days(JSONObject().put("data", JSONObject().put("${midnight(day)}",
+            JSONObject().put("GPV16.1", hours(*off.toTypedArray())))), "GPV16.1")[0].slots
+        val now = ZonedDateTime.of(day.atTime(9, 57), Dtek.ZONE)
+        val outage = Dtek.outage(JSONObject().put("type", "2").put("end_date", "12:25 30.11.2026"), now)
+        val till = Dtek.offUntil(outage, now)
+        val from = 9 * 60 + 57
+        assertEquals(12 * 60 + 25, till)
+        assertEquals("далі світло 12:25–13:00 · 19:30–22:00", Dtek.windowsText(slots, from, till))
+        assertEquals("сьогодні світла 7 год 30 хв · ще 3 год 5 хв", Dtek.dayText(slots, from, till))
+        // Без відключення — як за графіком
+        assertEquals("далі світло 10:30–13:00 · 19:30–22:00", Dtek.windowsText(slots, from))
+        // Шкала: 10:30–12:30 «немає» (12:00–12:30 накрито на 25 хв), з 12:30 — світло, ранок не чіпаємо
+        val shown = Dtek.cut(slots, from, till)
+        assertEquals(Dtek.OFF, shown[21])
+        assertEquals(Dtek.OFF, shown[24])
+        assertEquals(Dtek.ON, shown[25])
+        assertEquals(Dtek.ON, shown[3])
+        // Світло з'явилося посеред проміжку, який уже йде, — він теж «далі»
+        assertEquals("далі світло 12:25–13:00 · 19:30–22:00", Dtek.windowsText(slots, 11 * 60, till))
+        // Відключення до завтра — сьогодні світла вже не буде
+        val late = Dtek.offUntil(Dtek.outage(JSONObject().put("type", "2").put("end_date", "08:00 01.12.2026"), now), now)
+        assertEquals(24 * 60 + 8 * 60, late)
+        assertEquals("сьогодні світла вже не буде", Dtek.windowsText(slots, from, late))
+        assertEquals(0, Dtek.offUntil(null, now))
+    }
+
     @Test
     fun outage() {
         val home = JSONObject().put("type", "2").put("end_date", "19:00 28.11.2026")

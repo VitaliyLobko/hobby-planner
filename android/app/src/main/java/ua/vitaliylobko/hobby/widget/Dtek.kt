@@ -143,26 +143,47 @@ object Dtek {
         return Now(OFF, end, ON, head)
     }
 
+    /**
+     * До якої хвилини від сьогоднішньої півночі світла не буде через відключення з сайту (завтра — понад 1440);
+     * 0 — відключення немає або кінець невідомий: тоді лишається графік.
+     */
+    fun offUntil(outage: Now?, at: ZonedDateTime): Int {
+        if (outage == null || outage.state != OFF) return 0
+        val u = outage.until?.withZoneSameInstant(ZONE) ?: return 0
+        val days = java.time.temporal.ChronoUnit.DAYS.between(at.withZoneSameInstant(ZONE).toLocalDate(), u.toLocalDate())
+        return (days * 24 * 60 + u.hour * 60 + u.minute).toInt().coerceAtLeast(0)
+    }
+
+    /** Графік із відключенням поверх: півгодини від from до till, накриті більше ніж наполовину, — «немає». */
+    fun cut(slots: IntArray, from: Int, till: Int): IntArray {
+        if (till <= from) return slots
+        return IntArray(48) { s -> if (s * 30 + 30 > from && s * 30 + 15 < till) OFF else slots[s] }
+    }
+
     /** Хвилина доби → «13:30»; кінець доби — «24:00». */
     private fun hm(min: Int) = String.format(java.util.Locale.ROOT, "%02d:%02d", min / 60, min % 60)
 
-    /** Проміжки «світло є» [початок, кінець) у хвилинах, що починаються після from (поточний — не береться). */
-    fun windows(slots: IntArray, from: Int): List<Pair<Int, Int>> {
+    /**
+     * Проміжки «світло є» [початок, кінець) у хвилинах, що починаються після from (поточний — не береться).
+     * till — кінець відключення: раніше світла не буде, проміжок починається не раніше нього.
+     */
+    fun windows(slots: IntArray, from: Int, till: Int = 0): List<Pair<Int, Int>> {
         val out = mutableListOf<Pair<Int, Int>>()
         var s = 0
         while (s < 48) {
             if (slots[s] != ON) { s++; continue }
             var e = s
             while (e < 48 && slots[e] == ON) e++
-            if (s * 30 > from) out += s * 30 to e * 30
+            val start = maxOf(s * 30, till)
+            if (start < e * 30 && start > from) out += start to e * 30
             s = e
         }
         return out
     }
 
     /** «далі світло 13:30–15:00 · 19:30–21:00»; сьогодні вже не буде — так і пишемо. */
-    fun windowsText(slots: IntArray, from: Int, max: Int = 2): String {
-        val w = windows(slots, from)
+    fun windowsText(slots: IntArray, from: Int, till: Int = 0, max: Int = 2): String {
+        val w = windows(slots, from, till)
         if (w.isEmpty()) return "сьогодні світла вже не буде"
         return "далі світло " + w.take(max).joinToString(" · ") { (a, b) -> "${hm(a)}–${hm(b)}" }
     }
@@ -182,10 +203,10 @@ object Dtek {
         }
     }
 
-    /** «сьогодні світла 6 год · ще 3 год 48 хв»; більше не буде — без «ще». */
-    fun dayText(slots: IntArray, from: Int): String {
+    /** «сьогодні світла 6 год · ще 3 год 48 хв» (всього — за графіком, «ще» — після відключення till); більше не буде — без «ще». */
+    fun dayText(slots: IntArray, from: Int, till: Int = 0): String {
         val all = onMinutes(slots)
-        val left = onMinutes(slots, from)
+        val left = onMinutes(slots, maxOf(from, till))
         return "сьогодні світла ${duration(all)}" + if (left in 1 until all) " · ще ${duration(left)}" else ""
     }
 

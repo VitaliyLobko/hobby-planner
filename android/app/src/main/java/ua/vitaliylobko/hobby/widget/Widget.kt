@@ -119,22 +119,33 @@ abstract class Widget : AppWidgetProvider() {
             alarm(c)
         }
 
-        /** Стан адреси зараз: аварійне з сайту (поки свіже) перекриває графік. */
-        class Line(val addr: Store.Addr, val now: Dtek.Now?, val text: String, val today: IntArray?, val tomorrow: IntArray?)
+        /**
+         * Стан адреси зараз: аварійне з сайту (поки свіже) перекриває графік.
+         * plan — графік черги на сьогодні як є (для «далі світло» з точністю до хвилини), till — кінець відключення
+         * (хвилина від сьогоднішньої півночі, 0 — немає); today/tomorrow — для шкали, з відключенням поверх.
+         */
+        class Line(
+            val addr: Store.Addr, val now: Dtek.Now?, val text: String,
+            val plan: IntArray?, val till: Int, val today: IntArray?, val tomorrow: IntArray?,
+        )
 
         fun line(c: Context, a: Store.Addr, at: ZonedDateTime): Line {
             val days = Store.fact(c, a.region)?.let { Dtek.days(it, a.group) }.orEmpty()
-            val date = at.withZoneSameInstant(Dtek.ZONE).toLocalDate()
-            val today = days.firstOrNull { it.date == date }?.slots
-            val tomorrow = days.firstOrNull { it.date == date.plusDays(1) }?.slots
+            val local = at.withZoneSameInstant(Dtek.ZONE)
+            val date = local.toLocalDate()
+            val plan = days.firstOrNull { it.date == date }?.slots
             val home = Store.home(c, a.id)?.takeIf { System.currentTimeMillis() - it.second < HOME_FRESH_MS }?.first
-            val n = Dtek.outage(home, at) ?: Dtek.now(days, at)
+            val outage = Dtek.outage(home, at)
+            val n = outage ?: Dtek.now(days, at)
+            val till = Dtek.offUntil(outage, at)
+            val today = plan?.let { Dtek.cut(it, local.hour * 60 + local.minute, till) }
+            val tomorrow = days.firstOrNull { it.date == date.plusDays(1) }?.slots?.let { Dtek.cut(it, 0, till - 24 * 60) }
             val text = when {
                 n != null -> Dtek.text(n, at)
                 days.isEmpty() -> "Графіка ще немає"
                 else -> "На сьогодні графіка немає"
             }
-            return Line(a, n, text, today, tomorrow)
+            return Line(a, n, text, plan, till, today, tomorrow)
         }
 
         /** Будильник на найближчу зміну стану — щоб віджет не чекав 15 хв. Точний, якщо Android дозволяє. */
@@ -218,8 +229,9 @@ abstract class Widget : AppWidgetProvider() {
             val tomorrow = l.tomorrow?.takeIf { h >= TOMORROW_MIN_H }
             v.setViewVisibility(R.id.tomorrow, if (tomorrow == null) View.GONE else View.VISIBLE)
             if (slots != null) {
-                v.setTextViewText(R.id.hero_windows, Dtek.windowsText(slots, minute))
-                v.setTextViewText(R.id.day, Dtek.dayText(slots, minute))
+                val plan = l.plan ?: slots
+                v.setTextViewText(R.id.hero_windows, Dtek.windowsText(plan, minute, l.till))
+                v.setTextViewText(R.id.day, Dtek.dayText(plan, minute, l.till))
                 val legend = h >= (if (tomorrow != null) LEGEND_WITH_TOMORROW_MIN_H else LEGEND_MIN_H)
                 val (light, dark) = Strip.blocks(c, slots, at, w, legend)
                 v.setIcon(R.id.graph, "setImageIcon", light, dark)
