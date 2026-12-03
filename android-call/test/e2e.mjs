@@ -175,6 +175,8 @@ try {
 
   console.log('5. Звонилка оновлює себе без запитань');
   adb('shell', 'cmd', 'statusbar', 'collapse'); await wait(1000);
+  // Цей дозвіл людина дає один раз, коли підтверджує перше оновлення
+  adb('shell', 'appops', 'set', APP, 'REQUEST_INSTALL_PACKAGES', 'allow');
   const updated = () => /lastUpdateTime=(.*)/.exec(adb('shell', 'dumpsys', 'package', APP).toString())[1].trim();
   const was = updated();
   adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`, '--es', 'update', 'http://10.0.2.2:8787/app.apk'); await wait(1500); adb('shell', 'input', 'keyevent', 'HOME');
