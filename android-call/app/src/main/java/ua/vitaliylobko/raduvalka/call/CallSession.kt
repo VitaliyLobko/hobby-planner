@@ -67,7 +67,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     private val scope = CoroutineScope(job + Dispatchers.Main)
     private val caller = ring == null
     private var id = ring?.optLong("id") ?: 0L
-    val sound = Sound(app, Api.sound)
+    val sound = Sound(app)
 
     var phase = if (caller) Phase.CALLING else Phase.INCOMING; private set
     var status = if (caller) "Звоним…" else if (voice) "Звонок голосом" else "Видеозвонок"; private set

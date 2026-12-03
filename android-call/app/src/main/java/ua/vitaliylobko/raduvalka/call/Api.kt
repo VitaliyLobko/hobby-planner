@@ -10,6 +10,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.ResponseBody
 import org.json.JSONObject
 import java.io.IOException
 import java.net.InetAddress
@@ -46,10 +47,6 @@ object Api {
     var push: String?
         get() = prefs.getString("push", null)
         set(v) { prefs.edit().putString("push", v).apply() }
-    /** 1 — «як телефонна розмова», 2 — «як музика» (див. Sound). */
-    var sound: Int
-        get() = prefs.getInt("sound", 1)
-        set(v) { prefs.edit().putInt("sound", v).apply() }
 
     private val base: String
         get() = debugBase ?: if (key.orEmpty().startsWith("test-")) "https://raduvalka-test.vitaliy-lobko.workers.dev"
@@ -68,6 +65,13 @@ object Api {
     suspend fun ok(url: String, token: String) = withContext(Dispatchers.IO) {
         client.newCall(Request.Builder().url(url).post(JSONObject().put("token", token).toString().toRequestBody("text/plain".toMediaType())).build())
             .execute().use { if (!it.isSuccessful) throw IOException("HTTP ${it.code}") }
+    }
+
+    /** Файл чи сторінка не з нашого сервера. Закрити — тому, хто викликав. */
+    fun download(url: String): ResponseBody {
+        val r = client.newBuilder().callTimeout(9, TimeUnit.MINUTES).build().newCall(Request.Builder().url(url).build()).execute()
+        if (!r.isSuccessful) { r.close(); throw IOException("HTTP ${r.code}") }
+        return r.body!!
     }
 
     private suspend fun send(r: Request.Builder): JSONObject = withContext(Dispatchers.IO) {

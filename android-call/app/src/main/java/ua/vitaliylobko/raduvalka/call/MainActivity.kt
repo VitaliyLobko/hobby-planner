@@ -59,7 +59,6 @@ class MainActivity : Activity() {
     private lateinit var ring: View
     private lateinit var starters: View
     private lateinit var connect: View
-    private lateinit var soundBtn: TextView
     private lateinit var mic: RoundButton
     private lateinit var loud: RoundButton
     private lateinit var gain: RoundButton
@@ -157,9 +156,8 @@ class MainActivity : Activity() {
         }
 
         starters = row(round(R.drawable.phone, "Позвонить", GREEN, 76) { dial(true) }, round(R.drawable.ic_cam, "Видеозвонок", GREEN, 76) { dial(false) })
-        soundBtn = pill("") { Api.sound = 3 - Api.sound; draw() }
         connect = pill("Вставить ссылку Радовалки") { pasteKey() }
-        idle = column(starters, soundBtn, connect)
+        idle = column(starters, connect)
 
         mic = round(R.drawable.ic_mic, "Микрофон") { call?.toggleMic() }
         loud = round(R.drawable.ic_loud, "Громко") { call?.toggleLoud() }
@@ -197,7 +195,7 @@ class MainActivity : Activity() {
     }
 
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); take(i) }
-    override fun onStart() { super.onStart(); shown = true; Push.sync(this) }
+    override fun onStart() { super.onStart(); shown = true; Push.sync(this); Update.plan(this) }
     override fun onStop() { super.onStop(); shown = false }
     override fun onRequestPermissionsResult(c: Int, p: Array<String>, r: IntArray) = Push.sync(this)
     override fun onDestroy() {
@@ -215,6 +213,7 @@ class MainActivity : Activity() {
     private fun take(i: Intent) {
         if (BuildConfig.DEBUG) {
             i.getStringExtra("api")?.let { Api.debugBase = it }
+            i.getStringExtra("update")?.let { u -> work.launch { delay(4000); Update.install(applicationContext, u) } }
             i.getStringExtra("tap")?.let { t ->
                 touch(); draw() // у відеорозмові кнопки могли сховатись
                 val found = arrayListOf<View>().also { window.decorView.findViewsWithText(it, t, View.FIND_VIEWS_WITH_TEXT) }
@@ -303,8 +302,6 @@ class MainActivity : Activity() {
         idle.visibility = vis(c == null)
         starters.visibility = vis(key)
         connect.visibility = vis(!key)
-        soundBtn.visibility = vis(key)
-        soundBtn.text = "Звук: вариант ${Api.sound}"
         ring.visibility = vis(p == Phase.INCOMING)
         talk.visibility = vis(c != null && p != Phase.INCOMING && !calm)
         remote.visibility = vis(video)
@@ -325,7 +322,6 @@ class MainActivity : Activity() {
         if (c != null) {
             mic.set(if (c.micOn) R.drawable.ic_mic else R.drawable.ic_mic_off, "Микрофон", if (c.micOn) PLAIN else OFF)
             loud.set(R.drawable.ic_loud, "Громко", if (c.loud) CREAM else PLAIN)
-            loud.visibility = vis(c.sound.stream == AudioManager.STREAM_VOICE_CALL)
             gain.set(R.drawable.ic_gain, "Голос ×${c.gain}", if (c.gain > 1) CREAM else PLAIN)
             cam.set(if (c.camOn) R.drawable.ic_cam else R.drawable.ic_cam_off, "Камера", if (c.camOn) PLAIN else OFF)
             self.setMirror(c.front)

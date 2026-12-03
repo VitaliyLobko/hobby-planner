@@ -25,6 +25,7 @@ const env = { DB: { prepare: (q) => stmt(q), batch: async (l) => { l.forEach((s)
 const vapid = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']);
 env.VAPID_PRIVATE = JSON.stringify(await crypto.subtle.exportKey('jwk', vapid.privateKey));
 createServer(async (req, res) => {
+  if (req.url === '/app.apk') { const b = readFileSync('android-call/app/build/outputs/apk/debug/app-debug.apk'); res.writeHead(200, { 'content-length': b.length }); res.end(b); return; }
   const chunks = [];
   for await (const c of req) chunks.push(c);
   const out = await worker.fetch(new Request(`http://127.0.0.1:8787${req.url}`, { method: req.method, headers: req.headers, body: chunks.length ? Buffer.concat(chunks) : undefined }), env, { waitUntil: (p) => p?.catch?.((e) => console.error('waitUntil', e.message)) });
@@ -171,6 +172,16 @@ try {
   await js(`document.querySelector('.call-end').click()`);
   await wait(5000); adb('shell', 'cmd', 'statusbar', 'expand-notifications'); await wait(1500); phone('4-phone-missed');
   assert(!/FATAL EXCEPTION/.test(log()), 'застосунок упав');
+
+  console.log('5. Звонилка оновлює себе без запитань');
+  adb('shell', 'cmd', 'statusbar', 'collapse'); await wait(1000);
+  const updated = () => /lastUpdateTime=(.*)/.exec(adb('shell', 'dumpsys', 'package', APP).toString())[1].trim();
+  const was = updated();
+  adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`, '--es', 'update', 'http://10.0.2.2:8787/app.apk'); await wait(1500); adb('shell', 'input', 'keyevent', 'HOME');
+  for (let i = 0; i < 30 && updated() === was; i++) await wait(2000);
+  phone('5-phone-update');
+  assert(updated() !== was, 'не оновилась');
+  console.log('   ', was, '→', updated());
   console.log('УСЕ ПРАЦЮЄ');
 } catch (e) {
   failed = true;

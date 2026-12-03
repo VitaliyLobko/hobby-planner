@@ -32,10 +32,10 @@ import org.unifiedpush.android.connector.data.PushEndpoint
 import org.unifiedpush.android.connector.data.PushMessage
 import java.util.TimeZone
 
-private const val TAG = "Raduvalka"
+const val TAG = "Raduvalka"
 private const val PINK = 0xFFB24D86.toInt()
-private val work = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-private val Context.notes get() = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+internal val work = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+internal val Context.notes get() = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
 /** Сповіщення Радовалки: той самий Web Push, що й у браузері, тільки приймає його застосунок. Вигляд — як у sw.js Радовалки. */
 class Push : PushService() {
@@ -75,7 +75,7 @@ class Push : PushService() {
             Regex("^(duel|same|hot|gwish)").containsMatchIn(tag) -> "game"
             else -> "letters"
         }
-        val b = builder(channel).setSmallIcon(R.drawable.ic_note).setContentTitle(n.str("title") ?: "Радовалка")
+        val b = builder(this, channel).setSmallIcon(R.drawable.ic_note).setContentTitle(n.str("title") ?: "Радовалка")
             .setContentText(n.str("body")).setStyle(Notification.BigTextStyle().bigText(n.str("body")))
             .setAutoCancel(true).setContentIntent(open(n.str("go") ?: "letter"))
         // «Как ты?»: «❤️ Я в порядке» прямо зі сповіщення
@@ -101,7 +101,7 @@ class Push : PushService() {
             setOnClickPendingIntent(R.id.no, no)
             setOnClickPendingIntent(R.id.yes, answer)
         }
-        val b = builder("ring").setSmallIcon(R.drawable.phone).setContentTitle(n.str("title")).setContentText(n.str("body"))
+        val b = builder(this, "ring").setSmallIcon(R.drawable.phone).setContentTitle(n.str("title")).setContentText(n.str("body"))
             .setCategory(Notification.CATEGORY_CALL).setVisibility(Notification.VISIBILITY_PUBLIC).setOngoing(true)
             .setContentIntent(full).setFullScreenIntent(full, true)
         if (Build.VERSION.SDK_INT >= 26) b.setTimeoutAfter(55_000)
@@ -125,23 +125,6 @@ class Push : PushService() {
             .also { Canvas(it).drawText(text, 4f, -m.ascent, p) }
     }
 
-    private fun builder(channel: String): Notification.Builder {
-        @Suppress("DEPRECATION")
-        if (Build.VERSION.SDK_INT < 26) return Notification.Builder(this).apply {
-            setColor(PINK)
-            if (channel == "quiet") return@apply
-            setPriority(Notification.PRIORITY_MAX)
-            setVibrate(VIBRO[channel])
-            setSound(RingtoneManager.getDefaultUri(if (channel == "ring") RingtoneManager.TYPE_RINGTONE else RingtoneManager.TYPE_NOTIFICATION))
-        }
-        notes.createNotificationChannel(NotificationChannel(channel, NAMES[channel], if (channel == "quiet") NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_HIGH).apply {
-            VIBRO[channel]?.let { vibrationPattern = it; enableVibration(true) }
-            if (channel == "ring") setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
-                AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build())
-        })
-        return Notification.Builder(this, channel).setColor(PINK)
-    }
-
     private fun button(title: String, what: String, body: JSONObject) = Notification.Action.Builder(null, title,
         PendingIntent.getBroadcast(this, 0, Intent(this, NoteButton::class.java).setAction(what).putExtra("body", body.toString()), FLAGS)).build()
 
@@ -160,6 +143,23 @@ class Push : PushService() {
         private val VIBRO = mapOf("letters" to longArrayOf(0, 220, 120, 480), "game" to longArrayOf(0, 180, 90, 180, 90, 420),
             "buzz" to longArrayOf(0, 180, 100, 380, 550, 180, 100, 380, 550, 180, 100, 380, 550, 180, 100, 380),
             "urgent" to longArrayOf(0, 500, 200, 500, 200, 900), "ring" to longArrayOf(0, 500, 300, 500, 1200))
+
+        fun builder(ctx: Context, channel: String): Notification.Builder {
+            @Suppress("DEPRECATION")
+            if (Build.VERSION.SDK_INT < 26) return Notification.Builder(ctx).apply {
+                setColor(PINK)
+                if (channel == "quiet") return@apply
+                setPriority(Notification.PRIORITY_MAX)
+                setVibrate(VIBRO[channel])
+                setSound(RingtoneManager.getDefaultUri(if (channel == "ring") RingtoneManager.TYPE_RINGTONE else RingtoneManager.TYPE_NOTIFICATION))
+            }
+            ctx.notes.createNotificationChannel(NotificationChannel(channel, NAMES[channel], if (channel == "quiet") NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_HIGH).apply {
+                VIBRO[channel]?.let { vibrationPattern = it; enableVibration(true) }
+                if (channel == "ring") setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+                    AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build())
+            })
+            return Notification.Builder(ctx, channel).setColor(PINK)
+        }
 
         fun hushRing(ctx: Context) = ctx.notes.cancel("ring", 0)
         fun enabled(ctx: Context) = ctx.notes.areNotificationsEnabled()
