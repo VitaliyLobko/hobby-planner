@@ -40,13 +40,8 @@ const adb = (...a) => execFileSync('adb', a, { maxBuffer: 1e8 });
 const phone = (f) => writeFileSync(`${OUT}/${f}.png`, adb('exec-out', 'screencap', '-p'));
 const log = () => adb('logcat', '-d', '-s', 'Raduvalka:*', 'AndroidRuntime:E').toString();
 const open = (auto) => { adb('logcat', '-c'); adb('shell', 'am', 'force-stop', APP); adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`, '--es', 'key', KEY_VIN, '--es', 'api', 'http://10.0.2.2:8787', ...(auto ? ['--es', 'auto', auto] : [])); };
-// Натиснути кнопку за написом: координати — з дерева екрана
-const tap = (text) => {
-  adb('shell', 'uiautomator', 'dump', '/sdcard/ui.xml');
-  const m = adb('shell', 'cat', '/sdcard/ui.xml').toString().match(new RegExp(`text="${text}"[^>]*bounds="\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]"`));
-  assert(m, `на екрані нема «${text}»`);
-  adb('shell', 'input', 'tap', String((+m[1] + +m[3]) >> 1), String((+m[2] + +m[4]) >> 1));
-};
+// Видима кнопка за написом (uiautomator не дочекається спокою екрана: годинник розмови йде щосекунди)
+const tap = (text) => adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`, '--es', 'tap', text);
 const phoneSays = async (re, what, ms = 30000) => { const t = Date.now(); while (Date.now() - t < ms) { if (re.test(log())) return; await wait(500); } throw new Error(`телефон: не дочекались ${what}`); };
 
 // ── Радовалка в Chrome
@@ -97,7 +92,7 @@ try {
   assert(a.in.audio > 50 && a.in.video > 10, 'звук або картинка з телефона не дійшли');
   assert('audio' in a.out && 'video' in a.out, 'телефон не отримує звук або картинку');
   tap('Камера'); await wait(2500); await shot('1-web-phone-cam-off');
-  tap('Камера'); await wait(1500); tap('Громко'); tap('Голос ×1'); await wait(1500); phone('1-phone-buttons');
+  tap('Камера'); await wait(1500); tap('Громко'); tap('Голос'); await wait(1500); phone('1-phone-buttons');
   const b = await stats();
   await wait(2000);
   assert((await stats()).in.video > b.in.video, 'після вимкнення камера не ожила');

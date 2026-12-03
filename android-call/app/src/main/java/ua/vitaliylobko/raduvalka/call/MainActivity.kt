@@ -157,7 +157,14 @@ class MainActivity : Activity() {
 
     /** Радовалка передала ключ (кнопка «Звонилка»). */
     private fun take(i: Intent) {
-        if (BuildConfig.DEBUG) { i.getStringExtra("api")?.let { Api.debugBase = it }; i.getStringExtra("auto")?.let { auto = it } }
+        if (BuildConfig.DEBUG) {
+            i.getStringExtra("api")?.let { Api.debugBase = it }
+            i.getStringExtra("auto")?.let { auto = it }
+            i.getStringExtra("tap")?.let { t ->
+                val found = arrayListOf<View>().also { window.decorView.findViewsWithText(it, t, View.FIND_VIEWS_WITH_TEXT) }
+                found.first { it is Button && it.isShown }.performClick()
+            }
+        }
         i.getStringExtra("key")?.let { offerKey(it) }
         i.removeExtra("key")
         when (auto) { "voice" -> { auto = null; dial(true) } "video" -> { auto = null; dial(false) } }
