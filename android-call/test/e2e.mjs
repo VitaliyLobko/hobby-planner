@@ -127,7 +127,7 @@ try {
   await wait(2000);
 
   console.log('3. Відхилити на телефоні');
-  open();
+  open(); await wait(3000); phone('3-phone-home');
   await wait(4000);
   await until(`!document.querySelector('.call')`, 'кінця минулого');
   await js(`document.querySelector('.chat-call:not(.is-voice)').click()`);
