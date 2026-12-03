@@ -11,7 +11,6 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.Typeface
 import android.media.AudioAttributes
 import android.media.RingtoneManager
@@ -34,6 +33,7 @@ import org.unifiedpush.android.connector.data.PushMessage
 import java.util.TimeZone
 
 private const val TAG = "Raduvalka"
+private const val PINK = 0xFFB24D86.toInt()
 private val work = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 private val Context.notes get() = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
@@ -95,10 +95,9 @@ class Push : PushService() {
         val no = button("Отклонить", "decline", JSONObject().put("id", id).put("reason", "decline")).actionIntent
         val name = n.str("body").orEmpty().substringBefore(' ') // «Он звонит тебе…» / «Она звонит тебе…»
         val card = RemoteViews(packageName, R.layout.ring).apply {
-            setImageViewBitmap(R.id.face, face())
             setImageViewBitmap(R.id.name, written(name))
             setContentDescription(R.id.name, name)
-            setTextViewText(R.id.what, if (n.str("title").orEmpty().contains("Видео")) "Видеозвонок" else "Звонит тебе")
+            setTextViewText(R.id.what, if (n.str("title").orEmpty().contains("Видео")) "Видеозвонок 💕" else "Звонит тебе 💕")
             setOnClickPendingIntent(R.id.no, no)
             setOnClickPendingIntent(R.id.yes, answer)
         }
@@ -106,7 +105,7 @@ class Push : PushService() {
             .setCategory(Notification.CATEGORY_CALL).setVisibility(Notification.VISIBILITY_PUBLIC).setOngoing(true)
             .setContentIntent(full).setFullScreenIntent(full, true)
         if (Build.VERSION.SDK_INT >= 26) b.setTimeoutAfter(55_000)
-        b.setStyle(Notification.DecoratedCustomViewStyle()).setCustomContentView(card).setCustomHeadsUpContentView(card).setCustomBigContentView(card)
+        b.setStyle(Notification.DecoratedCustomViewStyle()).setCustomContentView(card).setCustomHeadsUpContentView(card)
         notes.notify("ring", 0, b.build().apply { flags = flags or Notification.FLAG_INSISTENT })
         // Відповіли на іншому пристрої або передумали — замовкаємо
         work.launch {
@@ -119,12 +118,6 @@ class Push : PushService() {
         }
     }
 
-    private fun face(): Bitmap = Bitmap.createBitmap(176, 176, Bitmap.Config.ARGB_8888).also {
-        Canvas(it).apply {
-            clipPath(Path().apply { addCircle(88f, 88f, 88f, Path.Direction.CW) })
-            getDrawable(R.drawable.emblem)!!.apply { setBounds(0, 0, 176, 176) }.draw(this)
-        }
-    }
     private fun written(text: String): Bitmap {
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.createFromAsset(assets, "hand.ttf"); textSize = 100f; color = CREAM }
         val m = p.fontMetrics
@@ -135,6 +128,7 @@ class Push : PushService() {
     private fun builder(channel: String): Notification.Builder {
         @Suppress("DEPRECATION")
         if (Build.VERSION.SDK_INT < 26) return Notification.Builder(this).apply {
+            setColor(PINK)
             if (channel == "quiet") return@apply
             setPriority(Notification.PRIORITY_MAX)
             setVibrate(VIBRO[channel])
@@ -145,7 +139,7 @@ class Push : PushService() {
             if (channel == "ring") setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
                 AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build())
         })
-        return Notification.Builder(this, channel)
+        return Notification.Builder(this, channel).setColor(PINK)
     }
 
     private fun button(title: String, what: String, body: JSONObject) = Notification.Action.Builder(null, title,
