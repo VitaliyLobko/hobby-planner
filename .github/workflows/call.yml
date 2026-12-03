@@ -21,7 +21,6 @@ jobs:
         with:
           repository: VitaliyLobko/raduvalka
           path: raduvalka
-          ref: native-push
 
       - uses: actions/setup-java@v4
         with:
