@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Картка вхідного дзвінка у сповіщенні. Рукописне імʼя — картинкою: свій шрифт у сповіщенні не працює -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="64dp"
+    android:background="@drawable/ring_card"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="10dp"
+    android:paddingEnd="10dp">
+    <ImageView
+        android:id="@+id/face"
+        android:layout_width="44dp"
+        android:layout_height="44dp"
+        android:importantForAccessibility="no" />
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="10dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
+        <ImageView
+            android:id="@+id/name"
+            android:layout_width="match_parent"
+            android:layout_height="28dp"
+            android:scaleType="fitStart" />
+        <TextView
+            android:id="@+id/what"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="#D9FFF4FA"
+            android:textSize="13sp" />
+    </LinearLayout>
+    <ImageView
+        android:id="@+id/no"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_marginStart="10dp"
+        android:background="@drawable/ring_no"
+        android:contentDescription="Отклонить"
+        android:scaleType="center"
+        android:src="@drawable/ic_hang" />
+    <ImageView
+        android:id="@+id/yes"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_marginStart="10dp"
+        android:background="@drawable/ring_yes"
+        android:contentDescription="Ответить"
+        android:scaleType="center"
+        android:src="@drawable/phone" />
+</LinearLayout>

@@ -4,16 +4,21 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.Person
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Typeface
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import android.widget.RemoteViews
 import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -87,13 +92,21 @@ class Push : PushService() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("ring", true).apply(f), FLAGS)
         val full = go(1) {}
         val answer = go(2) { putExtra("key", listOfNotNull(Api.key, Api.secret).joinToString(".")).putExtra("call", "answer").putExtra("id", "$id") }
-        val no = button("Отклонить", "decline", JSONObject().put("id", id).put("reason", "decline"))
+        val no = button("Отклонить", "decline", JSONObject().put("id", id).put("reason", "decline")).actionIntent
+        val name = n.str("body").orEmpty().substringBefore(' ') // «Он звонит тебе…» / «Она звонит тебе…»
+        val card = RemoteViews(packageName, R.layout.ring).apply {
+            setImageViewBitmap(R.id.face, face())
+            setImageViewBitmap(R.id.name, written(name))
+            setContentDescription(R.id.name, name)
+            setTextViewText(R.id.what, if (n.str("title").orEmpty().contains("Видео")) "Видеозвонок" else "Звонит тебе")
+            setOnClickPendingIntent(R.id.no, no)
+            setOnClickPendingIntent(R.id.yes, answer)
+        }
         val b = builder("ring").setSmallIcon(R.drawable.phone).setContentTitle(n.str("title")).setContentText(n.str("body"))
             .setCategory(Notification.CATEGORY_CALL).setVisibility(Notification.VISIBILITY_PUBLIC).setOngoing(true)
             .setContentIntent(full).setFullScreenIntent(full, true)
         if (Build.VERSION.SDK_INT >= 26) b.setTimeoutAfter(55_000)
-        if (Build.VERSION.SDK_INT >= 31) b.setStyle(Notification.CallStyle.forIncomingCall(Person.Builder().setName(n.str("title")).setImportant(true).build(), no.actionIntent, answer))
-        else b.addAction(no).addAction(Notification.Action.Builder(null, "Ответить", answer).build())
+        b.setStyle(Notification.DecoratedCustomViewStyle()).setCustomContentView(card).setCustomHeadsUpContentView(card).setCustomBigContentView(card)
         notes.notify("ring", 0, b.build().apply { flags = flags or Notification.FLAG_INSISTENT })
         // Відповіли на іншому пристрої або передумали — замовкаємо
         work.launch {
@@ -104,6 +117,19 @@ class Push : PushService() {
                 if (c?.optString("state") != "ring" || c.optLong("id") != id) { hushRing(this@Push); return@launch }
             }
         }
+    }
+
+    private fun face(): Bitmap = Bitmap.createBitmap(176, 176, Bitmap.Config.ARGB_8888).also {
+        Canvas(it).apply {
+            clipPath(Path().apply { addCircle(88f, 88f, 88f, Path.Direction.CW) })
+            getDrawable(R.drawable.emblem)!!.apply { setBounds(0, 0, 176, 176) }.draw(this)
+        }
+    }
+    private fun written(text: String): Bitmap {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.createFromAsset(assets, "hand.ttf"); textSize = 100f; color = CREAM }
+        val m = p.fontMetrics
+        return Bitmap.createBitmap(p.measureText(text).toInt() + 12, (m.descent - m.ascent).toInt(), Bitmap.Config.ARGB_8888)
+            .also { Canvas(it).drawText(text, 4f, -m.ascent, p) }
     }
 
     private fun builder(channel: String): Notification.Builder {

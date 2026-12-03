@@ -59,7 +59,7 @@ jobs:
       - name: Дзвінок емулятор ↔ Радовалка
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 30
+          api-level: 31
           arch: x86_64
           target: google_apis # справжні push ідуть через сервіси Google
           profile: pixel_4
