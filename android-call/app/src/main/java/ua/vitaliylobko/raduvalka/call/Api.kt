@@ -26,7 +26,9 @@ fun JSONObject.str(k: String): String? = if (isNull(k)) null else optString(k)
 object Api {
     private lateinit var prefs: SharedPreferences
     /** Лише debug-збірка: локальний сервер для перевірки в емуляторі. */
-    var debugBase: String? = null
+    var debugBase: String?
+        get() = if (BuildConfig.DEBUG) prefs.getString("base", null) else null
+        set(v) { prefs.edit().putString("base", v).apply() }
 
     fun init(ctx: Context) { prefs = ctx.getSharedPreferences("call", Context.MODE_PRIVATE) }
     var key: String?
@@ -40,6 +42,10 @@ object Api {
     var partner: String?
         get() = prefs.getString("partner", null)
         set(v) { prefs.edit().putString("partner", v).apply() }
+    /** Адреса, на яку сервер шле сповіщення цьому телефону. */
+    var push: String?
+        get() = prefs.getString("push", null)
+        set(v) { prefs.edit().putString("push", v).apply() }
     /** 1 — «як телефонна розмова», 2 — «як музика» (див. Sound). */
     var sound: Int
         get() = prefs.getInt("sound", 1)
@@ -53,9 +59,15 @@ object Api {
     private val client = OkHttpClient.Builder().dns(SafeDns).callTimeout(20, TimeUnit.SECONDS).build()
 
     suspend fun get(path: String) = send(Request.Builder().url("$base/api/$path"))
-    suspend fun post(path: String, body: JSONObject): JSONObject {
+    suspend fun post(path: String, body: JSONObject, method: String = "POST"): JSONObject {
         for (k in listOf("offer", "answer")) body.str(k)?.let { body.put(k, seal(it)) }
-        return send(Request.Builder().url("$base/api/$path").post(body.toString().toRequestBody("application/json".toMediaType())))
+        return send(Request.Builder().url("$base/api/$path").method(method, body.toString().toRequestBody("application/json".toMediaType())))
+    }
+
+    /** «❤️ Я в порядке» зі сповіщення: разовий токен замість ключа. */
+    suspend fun ok(url: String, token: String) = withContext(Dispatchers.IO) {
+        client.newCall(Request.Builder().url(url).post(JSONObject().put("token", token).toString().toRequestBody("text/plain".toMediaType())).build())
+            .execute().use { if (!it.isSuccessful) throw IOException("HTTP ${it.code}") }
     }
 
     private suspend fun send(r: Request.Builder): JSONObject = withContext(Dispatchers.IO) {

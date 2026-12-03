@@ -22,6 +22,8 @@ const worker = (await import(pathToFileURL(`${ROOT}/worker/worker.js`))).default
 const sql = new DatabaseSync(':memory:');
 const stmt = (q, a = []) => ({ bind: (...x) => stmt(q, x), first: async (c) => { const r = sql.prepare(q).get(...a); return r ? (c ? r[c] : { ...r }) : null; }, all: async () => ({ results: sql.prepare(q).all(...a) }), run: async () => ({ success: true, meta: { changes: sql.prepare(q).run(...a).changes } }), exec: () => sql.prepare(q).run(...a) });
 const env = { DB: { prepare: (q) => stmt(q), batch: async (l) => { l.forEach((s) => s.exec()); return l.map(() => ({ success: true })); } }, KEY_VIN, KEY_VONA };
+const vapid = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']);
+env.VAPID_PRIVATE = JSON.stringify(await crypto.subtle.exportKey('jwk', vapid.privateKey));
 createServer(async (req, res) => {
   const chunks = [];
   for await (const c of req) chunks.push(c);
@@ -135,6 +137,39 @@ try {
   await wait(1000); phone('3-phone-ring');
   tap('Отклонить');
   await until(`!document.querySelector('.call') || /Не может|завершён/.test(document.querySelector('.call-status')?.textContent)`, 'відмови', 12000);
+  assert(!/FATAL EXCEPTION/.test(log()), 'застосунок упав');
+
+  console.log('4. Закрита звонилка: сповіщення й дзвінок через справжній push Google');
+  let sub;
+  for (let i = 0; i < 60 && !sub; i++) { if (i % 15 === 0) open(); await wait(2000); sub = sql.prepare("SELECT * FROM push WHERE side = 'vin'").get(); }
+  assert(sub, 'телефон не підписався на сповіщення');
+  console.log('   підписка', new URL(sub.endpoint).host, sub.dev);
+  // Chrome «того самого телефона»: якби сервер послав і йому, Google відповів би 404 і рядок зник би
+  sql.prepare('INSERT INTO push (endpoint, side, p256dh, auth, created, dev) VALUES (?, ?, ?, ?, ?, ?)').run('https://fcm.googleapis.com/fcm/send/nobody', 'vin', sub.p256dh, sub.auth, 1, sub.dev.replace(/^app/, 'Android 11.0.0'));
+  adb('shell', 'input', 'keyevent', 'HOME'); await wait(3000); adb('shell', 'am', 'kill', APP); adb('logcat', '-c');
+  const t = await (await fetch('http://127.0.0.1:8787/api/push-test', { method: 'POST', headers: { authorization: `Bearer ${KEY_VIN}`, 'content-type': 'application/json' }, body: JSON.stringify({ endpoint: sub.endpoint }) })).json();
+  console.log('   Google відповів', t.status);
+  await phoneSays(/push got test/, 'сповіщення', 60000);
+  await wait(1500); adb('shell', 'cmd', 'statusbar', 'expand-notifications'); await wait(2000); phone('4-phone-note'); adb('shell', 'cmd', 'statusbar', 'collapse');
+  adb('shell', 'am', 'kill', APP);
+  await until(`!document.querySelector('.call')`, 'кінця минулого');
+  adb('shell', 'input', 'keyevent', 'SLEEP');
+  await wait(2000);
+  await js(`document.querySelector('.chat-call:not(.is-voice)').click()`);
+  await phoneSays(/push got call/, 'push про дзвінок', 30000);
+  await phoneSays(/phase INCOMING/, 'вхідного на весь екран', 20000);
+  await wait(1500); phone('4-phone-ring');
+  tap('Отклонить');
+  await until(`!document.querySelector('.call') || /Не может|завершён/.test(document.querySelector('.call-status')?.textContent)`, 'відмови', 12000);
+  assert(sql.prepare('SELECT 1 FROM push WHERE endpoint LIKE ?').get('%nobody'), 'сервер продублював сповіщення в Chrome');
+  // Екран увімкнений, інший застосунок: дзвінок спливає зверху з кнопками
+  await wait(3000); adb('shell', 'input', 'keyevent', 'WAKEUP'); adb('shell', 'wm', 'dismiss-keyguard'); adb('shell', 'input', 'keyevent', 'HOME'); await wait(2000); adb('shell', 'am', 'kill', APP); adb('logcat', '-c');
+  await until(`!document.querySelector('.call')`, 'кінця минулого');
+  await js(`document.querySelector('.chat-call.is-voice').click()`);
+  await phoneSays(/push got call/, 'push про дзвінок', 30000);
+  await wait(2000); phone('4-phone-headsup');
+  await js(`document.querySelector('.call-end').click()`);
+  await wait(5000); adb('shell', 'cmd', 'statusbar', 'expand-notifications'); await wait(1500); phone('4-phone-missed');
   assert(!/FATAL EXCEPTION/.test(log()), 'застосунок упав');
   console.log('УСЕ ПРАЦЮЄ');
 } catch (e) {

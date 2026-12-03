@@ -68,7 +68,7 @@ class MainActivity : Activity() {
     private var touched = 0L // останній дотик: у відеорозмові кнопки за 6 с ховаються
     private var calm = false
     private var call: CallSession? = null
-    private var shown = false
+    private var waking = false // розбудило сповіщення про дзвінок, сам дзвінок ще їде із сервера
     private var last = "" // чим закінчився минулий дзвінок
     private var seenId = 0L
     private var ringtone: Ringtone? = null
@@ -187,7 +187,6 @@ class MainActivity : Activity() {
         // Повернення з «Недавніх» приносить старий намір — вдруге не дзвонимо
         if (b == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) take(intent)
         scope.launch { while (true) { delay(1000); if (call?.phase == Phase.LIVE) draw() } }
-        // ponytail: вхідні ловить лише відкрита звонилка; закриту розбудить Firebase, коли проба вдасться
         scope.launch { while (true) { if (shown && call == null && Api.key != null) poll(); delay(2000) } }
     }
 
@@ -198,8 +197,9 @@ class MainActivity : Activity() {
     }
 
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); take(i) }
-    override fun onStart() { super.onStart(); shown = true }
+    override fun onStart() { super.onStart(); shown = true; Push.sync(this) }
     override fun onStop() { super.onStop(); shown = false }
+    override fun onRequestPermissionsResult(c: Int, p: Array<String>, r: IntArray) = Push.sync(this)
     override fun onDestroy() {
         signals(null)
         pulse.cancel()
@@ -221,6 +221,11 @@ class MainActivity : Activity() {
                 generateSequence(found.first { it.isShown }) { it.parent as? View }.first { it.hasOnClickListeners() }.performClick()
             }
         }
+        if (i.hasExtra("ring")) {
+            waking = true
+            draw()
+            scope.launch { repeat(6) { if (call == null) { poll(); delay(1000) } }; waking = false; Push.hushRing(this@MainActivity); draw() }
+        }
         // Дзвонити й відповідати без дотику може лише той, хто знає наш ключ, а не будь-яка сторінка
         offerKey(i.getStringExtra("key") ?: return) {
             val what = i.getStringExtra("call") ?: return@offerKey
@@ -234,7 +239,7 @@ class MainActivity : Activity() {
     }
     private fun offerKey(link: String, then: () -> Unit = {}) {
         val (k, s) = Regex("([A-Za-z0-9_-]{20,})(?:\\.([A-Za-z0-9_-]{43}))?").matchEntire(link)?.destructured ?: return
-        val save = { Api.key = k; Api.secret = s.ifEmpty { null }; last = "Подключено к Радовалке"; draw(); then() }
+        val save = { Api.key = k; Api.secret = s.ifEmpty { null }; last = "Подключено к Радовалке"; Push.sync(this); draw(); then() }
         if (k == Api.key && s == Api.secret.orEmpty()) then()
         else if (Api.key == null || k == Api.key && Api.secret == null) save()
         // Інший ключ поверх наявного — лише з дозволу: посилання могла відкрити й чужа сторінка
@@ -266,7 +271,7 @@ class MainActivity : Activity() {
     }
     private fun dial(voice: Boolean) { if (call == null && Api.key != null && allowed()) begin(CallSession(this, voice, null)) }
     private fun answer() { if (allowed()) call?.answer() }
-    private fun begin(c: CallSession) { touch(); bind(c); c.start(); draw() }
+    private fun begin(c: CallSession) { touch(); Push.hushRing(this); bind(c); c.start(); draw() }
     private fun bind(c: CallSession) {
         call = c
         c.onChange = { draw() }
@@ -288,7 +293,7 @@ class MainActivity : Activity() {
         title.text = when (Api.partner) { "vin" -> "Он"; "vona" -> "Она"; else -> if (c == null) "Звонилка" else "Радовалка" }
         status.text = when {
             c == null && !key -> last.ifEmpty { "Нажми на звонок в Радовалке или вставь свою ссылку" }
-            c == null -> last.ifEmpty { "Пока открыта, принимает звонки" }
+            c == null -> last.ifEmpty { if (Api.push != null) "Звонки придут, даже если её закрыть" else "Пока открыта, принимает звонки" }
             p == Phase.LIVE && c.status.isEmpty() -> ((SystemClock.elapsedRealtime() - c.liveAt) / 1000).let { "%d:%02d".format(it / 60, it % 60) }
             else -> c.status
         }
@@ -329,12 +334,14 @@ class MainActivity : Activity() {
         volumeControlStream = if (c == null || p == Phase.INCOMING) AudioManager.USE_DEFAULT_STREAM_TYPE else c.sound.stream
         if (seeing) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // Кнопки розмови — й поверх заблокованого екрана
-        if (Build.VERSION.SDK_INT >= 27) setShowWhenLocked(c != null)
+        if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(c != null || waking); setTurnScreenOn(waking || p == Phase.INCOMING) }
         // Телефон біля вуха — екран гасне, щоб щока не натискала кнопки
         val ear = c != null && p != Phase.INCOMING && !seeing && !c.loud
         near?.let { if (ear && !it.isHeld) it.acquire(4 * 3600_000L) else if (!ear && it.isHeld) it.release() }
         signals(p)
     }
+
+    companion object { var shown = false }
 
     private fun signals(p: Phase?) {
         if (p == Phase.INCOMING && ringtone == null) {

@@ -1,0 +1,178 @@
+package ua.vitaliylobko.raduvalka.call
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Person
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.net.Uri
+import android.os.Build
+import android.util.Log
+import android.widget.Toast
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import org.unifiedpush.android.connector.FailedReason
+import org.unifiedpush.android.connector.PushService
+import org.unifiedpush.android.connector.UnifiedPush
+import org.unifiedpush.android.connector.data.PushEndpoint
+import org.unifiedpush.android.connector.data.PushMessage
+import java.util.TimeZone
+
+private const val TAG = "Raduvalka"
+private val work = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+private val Context.notes get() = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+/** Сповіщення Радовалки: той самий Web Push, що й у браузері, тільки приймає його застосунок. Вигляд — як у sw.js Радовалки. */
+class Push : PushService() {
+    override fun onCreate() { super.onCreate(); Api.init(this) }
+
+    override fun onNewEndpoint(endpoint: PushEndpoint, instance: String) {
+        val k = endpoint.pubKeySet ?: return
+        work.launch {
+            runCatching {
+                Api.post("push", JSONObject().put("endpoint", endpoint.url).put("tz", TimeZone.getDefault().id)
+                    .put("keys", JSONObject().put("p256dh", k.pubKey).put("auth", k.auth))
+                    // «app» і модель: за ними сервер не дублює сповіщення в Chrome цього ж телефона
+                    .put("diag", JSONObject().put("dev", "app ${Build.MODEL}")), "PUT")
+                Api.push = endpoint.url
+            }.onSuccess { Log.i(TAG, "push ready") }.onFailure { Log.w(TAG, "push", it) }
+        }
+    }
+    override fun onUnregistered(instance: String) { Api.push = null }
+    override fun onRegistrationFailed(reason: FailedReason, instance: String) { Log.w(TAG, "push failed $reason") }
+
+    override fun onMessage(message: PushMessage, instance: String) {
+        val n = runCatching { JSONObject(String(message.content)) }.getOrNull()
+        if (!message.decrypted || n == null) return
+        Log.i(TAG, "push got ${n.str("tag")}")
+        if (n.str("tag") == "call") hushRing(this)
+        if (n.str("go") == "call") ring(n) else show(n)
+        // Сповіщення заборонили в налаштуваннях — хай далі приходять через Chrome
+        if (!enabled(this)) sync(this)
+    }
+
+    private fun show(n: JSONObject) {
+        val tag = n.str("tag") ?: "radovalka"
+        val channel = when {
+            n.optBoolean("silent") -> "quiet"
+            n.optBoolean("urgent") -> "urgent"
+            n.optBoolean("buzz") -> "buzz"
+            Regex("^(duel|same|hot|gwish)").containsMatchIn(tag) -> "game"
+            else -> "letters"
+        }
+        val b = builder(channel).setSmallIcon(R.drawable.ic_note).setContentTitle(n.str("title") ?: "Радовалка")
+            .setContentText(n.str("body")).setStyle(Notification.BigTextStyle().bigText(n.str("body")))
+            .setAutoCancel(true).setContentIntent(open(n.str("go") ?: "letter"))
+        // «Как ты?»: «❤️ Я в порядке» прямо зі сповіщення
+        val ok = n.optJSONObject("ok")
+        val title = n.optJSONArray("actions")?.optJSONObject(0)?.str("title")
+        if (ok != null && title != null) b.addAction(button(title, "ok", ok))
+        notes.notify(tag, 0, b.build())
+    }
+
+    private fun ring(n: JSONObject) {
+        if (MainActivity.shown || CallSession.current != null) return // відкрита звонилка задзвонить сама
+        val id = n.optLong("id")
+        fun go(code: Int, f: Intent.() -> Unit) = PendingIntent.getActivity(this, code,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("ring", true).apply(f), FLAGS)
+        val full = go(1) {}
+        val answer = go(2) { putExtra("key", listOfNotNull(Api.key, Api.secret).joinToString(".")).putExtra("call", "answer").putExtra("id", "$id") }
+        val no = button("Отклонить", "decline", JSONObject().put("id", id).put("reason", "decline"))
+        val b = builder("ring").setSmallIcon(R.drawable.phone).setContentTitle(n.str("title")).setContentText(n.str("body"))
+            .setCategory(Notification.CATEGORY_CALL).setVisibility(Notification.VISIBILITY_PUBLIC).setOngoing(true)
+            .setContentIntent(full).setFullScreenIntent(full, true)
+        if (Build.VERSION.SDK_INT >= 26) b.setTimeoutAfter(55_000)
+        if (Build.VERSION.SDK_INT >= 31) b.setStyle(Notification.CallStyle.forIncomingCall(Person.Builder().setName(n.str("title")).setImportant(true).build(), no.actionIntent, answer))
+        else b.addAction(no).addAction(Notification.Action.Builder(null, "Ответить", answer).build())
+        notes.notify("ring", 0, b.build().apply { flags = flags or Notification.FLAG_INSISTENT })
+        // Відповіли на іншому пристрої або передумали — замовкаємо
+        work.launch {
+            repeat(18) {
+                delay(3000)
+                val r = runCatching { Api.get("call") }.getOrNull() ?: return@repeat
+                val c = r.optJSONObject("call")
+                if (c?.optString("state") != "ring" || c.optLong("id") != id) { hushRing(this@Push); return@launch }
+            }
+        }
+    }
+
+    private fun builder(channel: String): Notification.Builder {
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT < 26) return Notification.Builder(this).apply {
+            if (channel == "quiet") return@apply
+            setPriority(Notification.PRIORITY_MAX)
+            setVibrate(VIBRO[channel])
+            setSound(RingtoneManager.getDefaultUri(if (channel == "ring") RingtoneManager.TYPE_RINGTONE else RingtoneManager.TYPE_NOTIFICATION))
+        }
+        notes.createNotificationChannel(NotificationChannel(channel, NAMES[channel], if (channel == "quiet") NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_HIGH).apply {
+            VIBRO[channel]?.let { vibrationPattern = it; enableVibration(true) }
+            if (channel == "ring") setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+                AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build())
+        })
+        return Notification.Builder(this, channel)
+    }
+
+    private fun button(title: String, what: String, body: JSONObject) = Notification.Action.Builder(null, title,
+        PendingIntent.getBroadcast(this, 0, Intent(this, NoteButton::class.java).setAction(what).putExtra("body", body.toString()), FLAGS)).build()
+
+    /** Встановлена Радовалка (Chrome робить із неї застосунок), інакше сам Chrome: ключ лежить у ньому. */
+    private fun open(go: String): PendingIntent {
+        val i = Intent(Intent.ACTION_VIEW, Uri.parse("https://vitaliylobko.github.io/raduvalka/?go=${Uri.encode(go)}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val all = packageManager.queryIntentActivities(i, PackageManager.MATCH_ALL).map { it.activityInfo }
+        (all.firstOrNull { it.packageName.startsWith("org.chromium.webapk") } ?: all.firstOrNull { it.packageName == "com.android.chrome" })
+            ?.let { i.setClassName(it.packageName, it.name) }
+        return PendingIntent.getActivity(this, go.hashCode(), i, FLAGS)
+    }
+
+    companion object {
+        private const val FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        private val NAMES = mapOf("letters" to "Письма и всё остальное", "game" to "Игры", "buzz" to "Звоночек", "urgent" to "Срочное", "quiet" to "Без звука", "ring" to "Звонки")
+        private val VIBRO = mapOf("letters" to longArrayOf(0, 220, 120, 480), "game" to longArrayOf(0, 180, 90, 180, 90, 420),
+            "buzz" to longArrayOf(0, 180, 100, 380, 550, 180, 100, 380, 550, 180, 100, 380, 550, 180, 100, 380),
+            "urgent" to longArrayOf(0, 500, 200, 500, 200, 900), "ring" to longArrayOf(0, 500, 300, 500, 1200))
+
+        fun hushRing(ctx: Context) = ctx.notes.cancel("ring", 0)
+        fun enabled(ctx: Context) = ctx.notes.areNotificationsEnabled()
+
+        /** Щоразу, як відкрили звонилку: підписати цей телефон або, якщо сповіщення заборонені, відписати. */
+        fun sync(ctx: Context) {
+            val app = ctx.applicationContext
+            if (Api.key == null) return
+            work.launch {
+                runCatching {
+                    if (enabled(app)) {
+                        val vapid = Api.get("push-key").str("key") ?: return@launch
+                        UnifiedPush.saveDistributor(app, app.packageName)
+                        UnifiedPush.register(app, vapid = vapid)
+                    } else Api.push?.let { Api.post("push", JSONObject().put("endpoint", it), "DELETE"); Api.push = null }
+                }.onFailure { Log.w(TAG, "push sync", it) }
+            }
+        }
+    }
+}
+
+/** Кнопки сповіщень, які не відкривають застосунок: «Отклонить» і «Я в порядке». */
+class NoteButton : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, i: Intent) {
+        Api.init(ctx)
+        val body = JSONObject(i.getStringExtra("body") ?: return)
+        val decline = i.action == "decline"
+        if (decline) Push.hushRing(ctx)
+        val wait = goAsync()
+        work.launch {
+            val ok = runCatching { if (decline) Api.post("call/end", body) else Api.ok(body.getString("url"), body.getString("token")) }.isSuccess
+            if (!decline) { if (ok) ctx.notes.cancel("ask", 0) else Toast.makeText(ctx, "Нет связи — открой Радовалку и нажми «Я в порядке»", Toast.LENGTH_LONG).show() }
+            wait.finish()
+        }
+    }
+}

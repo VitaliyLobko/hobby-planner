@@ -21,6 +21,7 @@ jobs:
         with:
           repository: VitaliyLobko/raduvalka
           path: raduvalka
+          ref: native-push
 
       - uses: actions/setup-java@v4
         with:
@@ -61,6 +62,7 @@ jobs:
         with:
           api-level: 30
           arch: x86_64
+          target: google_apis # справжні push ідуть через сервіси Google
           profile: pixel_4
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front emulated -camera-back emulated
           script: |
