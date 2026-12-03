@@ -1,0 +1,87 @@
+name: APK «Звонилка»
+
+# Звонилка до Радовалки (android-call/): збірка + дзвінок емулятор ↔ Радовалка. З main — у Releases, але НЕ latest:
+# latest належить віджету «Світло» (Хобі-план і сам віджет шукають його там)
+on:
+  push:
+    paths: ['android-call/**', '.github/workflows/call.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: VitaliyLobko/raduvalka
+          path: raduvalka
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Ключ підпису
+        run: echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+
+      - name: Збірка
+        working-directory: android-call
+        run: gradle --no-daemon :app:assembleDebug :app:assembleRelease
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/release.p12
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: widget
+          KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: 0.1.${{ github.run_number }}
+
+      - name: KVM для емулятора
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+
+      - name: Дзвінок емулятор ↔ Радовалка
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          profile: pixel_4
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-front emulated -camera-back emulated
+          script: |
+            adb install -g android-call/app/build/outputs/apk/debug/app-debug.apk
+            node android-call/test/e2e.mjs raduvalka shots
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: |
+            shots/*.png
+            shots/logcat.txt
+
+      - run: cp android-call/app/build/outputs/apk/release/app-release.apk zvonilka.apk
+
+      - uses: softprops/action-gh-release@v2
+        if: github.ref == 'refs/heads/main'
+        with:
+          tag_name: zvonilka
+          name: Звонилка 0.1.${{ github.run_number }}
+          body: Звонилка к Радовалке (пробная)
+          files: zvonilka.apk
+          make_latest: false

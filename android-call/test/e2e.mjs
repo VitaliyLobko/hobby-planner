@@ -1,0 +1,150 @@
+// Наскрізна перевірка: звонилка в емуляторі ↔ справжня Радовалка в Chrome, між ними справжній worker.js у памʼяті.
+// node e2e.mjs <тека raduvalka> <куди знімки>; емулятор уже запущений, debug-збірка встановлена з дозволами
+import { createServer } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
+import { spawn, execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { resolve, extname } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import assert from 'node:assert';
+
+const ROOT = resolve(process.argv[2]);
+const OUT = resolve(process.argv[3]);
+mkdirSync(OUT, { recursive: true });
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const APP = 'ua.vitaliylobko.raduvalka.call';
+const KEY_VIN = 'kvin-aaaaaaaaaaaaaaaaaaaaaa';
+const KEY_VONA = 'kvona-aaaaaaaaaaaaaaaaaaaaa';
+
+// ── Сервер Радовалки й сама Радовалка
+const worker = (await import(pathToFileURL(`${ROOT}/worker/worker.js`))).default;
+const sql = new DatabaseSync(':memory:');
+const stmt = (q, a = []) => ({ bind: (...x) => stmt(q, x), first: async (c) => { const r = sql.prepare(q).get(...a); return r ? (c ? r[c] : { ...r }) : null; }, all: async () => ({ results: sql.prepare(q).all(...a) }), run: async () => ({ success: true, meta: { changes: sql.prepare(q).run(...a).changes } }), exec: () => sql.prepare(q).run(...a) });
+const env = { DB: { prepare: (q) => stmt(q), batch: async (l) => { l.forEach((s) => s.exec()); return l.map(() => ({ success: true })); } }, KEY_VIN, KEY_VONA };
+createServer(async (req, res) => {
+  const chunks = [];
+  for await (const c of req) chunks.push(c);
+  const out = await worker.fetch(new Request(`http://127.0.0.1:8787${req.url}`, { method: req.method, headers: req.headers, body: chunks.length ? Buffer.concat(chunks) : undefined }), env, { waitUntil: (p) => p?.catch?.((e) => console.error('waitUntil', e.message)) });
+  if (req.url.includes('/call') && req.method === 'POST') console.log('  api', req.url, out.status);
+  res.writeHead(out.status, Object.fromEntries(out.headers));
+  res.end(Buffer.from(await out.arrayBuffer()));
+}).listen(8787, '127.0.0.1');
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
+createServer((req, res) => {
+  const p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  try { const b = readFileSync(`${ROOT}${p.endsWith('/') ? `${p}index.html` : p}`); res.writeHead(200, { 'content-type': MIME[extname(p) || '.html'] || 'application/octet-stream' }); res.end(b); } catch { res.writeHead(404); res.end(); }
+}).listen(8102, '127.0.0.1');
+
+// ── Телефон
+const adb = (...a) => execFileSync('adb', a, { maxBuffer: 1e8 });
+const phone = (f) => writeFileSync(`${OUT}/${f}.png`, adb('exec-out', 'screencap', '-p'));
+const log = () => adb('logcat', '-d', '-s', 'Raduvalka:*', 'AndroidRuntime:E').toString();
+const open = (auto) => { adb('logcat', '-c'); adb('shell', 'am', 'force-stop', APP); adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`, '--es', 'key', KEY_VIN, '--es', 'api', 'http://10.0.2.2:8787', ...(auto ? ['--es', 'auto', auto] : [])); };
+// Натиснути кнопку за написом: координати — з дерева екрана
+const tap = (text) => {
+  adb('shell', 'uiautomator', 'dump', '/sdcard/ui.xml');
+  const m = adb('shell', 'cat', '/sdcard/ui.xml').toString().match(new RegExp(`text="${text}"[^>]*bounds="\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]"`));
+  assert(m, `на екрані нема «${text}»`);
+  adb('shell', 'input', 'tap', String((+m[1] + +m[3]) >> 1), String((+m[2] + +m[4]) >> 1));
+};
+const phoneSays = async (re, what, ms = 30000) => { const t = Date.now(); while (Date.now() - t < ms) { if (re.test(log())) return; await wait(500); } throw new Error(`телефон: не дочекались ${what}`); };
+
+// ── Радовалка в Chrome
+const chrome = spawn(process.env.CHROME || 'google-chrome', ['--headless=new', '--no-sandbox', '--remote-debugging-port=9361', `--user-data-dir=${OUT}/chrome`, '--window-size=390,844', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required', 'about:blank']);
+let tabs;
+for (let i = 0; i < 80 && !tabs; i++) try { tabs = await (await fetch('http://127.0.0.1:9361/json')).json(); } catch { await wait(250); }
+const ws = new WebSocket(tabs.find((t) => t.type === 'page').webSocketDebuggerUrl);
+await new Promise((r) => ws.addEventListener('open', r));
+let n = 0;
+const pend = new Map();
+ws.addEventListener('message', (m) => { const d = JSON.parse(m.data); pend.get(d.id)?.(d); pend.delete(d.id); });
+const cmd = (method, params = {}) => new Promise((r) => { const id = ++n; pend.set(id, r); ws.send(JSON.stringify({ id, method, params })); });
+const js = async (e) => { const r = await cmd('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true, userGesture: true }); if (r.error || r.result.exceptionDetails) throw new Error(JSON.stringify(r).slice(0, 500)); return r.result.result.value; };
+const until = async (e, what, ms = 30000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await js(e)) return; await wait(250); } throw new Error(`Радовалка: не дочекались ${what}`); };
+const shot = async (f) => writeFileSync(`${OUT}/${f}.png`, Buffer.from((await cmd('Page.captureScreenshot')).result.data, 'base64'));
+const mode = (m) => `document.querySelector('.call')?.dataset.mode === '${m}'`;
+// Що долетіло до Радовалки і що телефон підтвердив про її звук та картинку
+const stats = () => js(`(async () => { const o = { in: {}, out: {} }; (await window.radovalkaCall.c.pc.getStats()).forEach((r) => {
+  if (r.type === 'inbound-rtp') o.in[r.kind] = r.kind === 'video' ? r.framesDecoded : r.packetsReceived;
+  if (r.type === 'remote-inbound-rtp') o.out[r.kind] = r.packetsLost; }); return o; })()`);
+
+let failed = false;
+try {
+  await cmd('Page.enable');
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await cmd('Page.navigate', { url: 'http://127.0.0.1:8102/' });
+  await wait(1500);
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Kyiv' }).format(new Date());
+  await js(`localStorage.setItem('radovalka:key', '${KEY_VONA}'); localStorage.setItem('radovalka:call-debug', '1'); localStorage.setItem('radovalka:welcomed', '1'); localStorage.setItem('radovalka:cookie:vona', '${day}'); localStorage.setItem('radovalka:toured', '1'); localStorage.setItem('radovalka:push-ask', String(Date.now()))`);
+  await cmd('Page.navigate', { url: 'http://127.0.0.1:8102/' });
+  await wait(5000);
+  await js(`document.querySelectorAll('.welcome, .update-pill, .tour, .cookie-layer, .push-ask').forEach((e) => e.remove())`);
+
+  console.log('1. Звонилка дзвонить з відео, Радовалка відповідає');
+  open('video');
+  await phoneSays(/phase CALLING/, 'набору', 20000).catch(() => {});
+  await js(`document.dispatchEvent(new Event('visibilitychange'))`);
+  for (let i = 0; i < 20 && !(await js(mode('incoming'))); i++) { await wait(1500); await js(`document.dispatchEvent(new Event('visibilitychange'))`); }
+  await until(mode('incoming'), 'вхідного', 5000);
+  phone('1-phone-calling');
+  await js(`document.querySelector('.call-accept').click()`);
+  await until(mode('live'), 'розмови');
+  await phoneSays(/phase LIVE/, 'розмови');
+  await wait(8000);
+  const a = await stats();
+  console.log('  ', JSON.stringify(a));
+  phone('1-phone-live'); await shot('1-web-live');
+  assert(a.in.audio > 50 && a.in.video > 10, 'звук або картинка з телефона не дійшли');
+  assert('audio' in a.out && 'video' in a.out, 'телефон не отримує звук або картинку');
+  tap('Камера'); await wait(2500); await shot('1-web-phone-cam-off');
+  tap('Камера'); await wait(1500); tap('Громко'); tap('Голос ×1'); await wait(1500); phone('1-phone-buttons');
+  const b = await stats();
+  await wait(2000);
+  assert((await stats()).in.video > b.in.video, 'після вимкнення камера не ожила');
+  tap('Завершить');
+  await until(`!document.querySelector('.call') || ${mode('end')} || document.querySelector('.call-status')?.textContent.includes('завершён')`, 'кінця', 8000);
+  await wait(4000);
+  phone('1-phone-ended');
+
+  console.log('2. Радовалка дзвонить голосом, звонилка відповідає');
+  open('answer');
+  await wait(4000);
+  await until(`!!document.querySelector('.chat-call.is-voice') && !document.querySelector('.call')`, 'кнопки дзвінка');
+  await js(`document.querySelector('.chat-call.is-voice').click()`);
+  await until(mode('live'), 'розмови', 40000);
+  await phoneSays(/phase LIVE/, 'розмови');
+  await wait(6000);
+  const c = await stats();
+  console.log('  ', JSON.stringify(c));
+  phone('2-phone-live'); await shot('2-web-live');
+  assert(c.in.audio > 50 && 'audio' in c.out, 'звук не дійшов');
+  tap('Камера');
+  await wait(6000);
+  const d = await stats();
+  phone('2-phone-cam'); await shot('2-web-cam');
+  assert(d.in.video > 10, 'камера посеред голосового не дійшла');
+  await js(`document.querySelector('.call-end').click()`);
+  await phoneSays(/phase ENDED/, 'кінця', 10000);
+  await wait(2000);
+
+  console.log('3. Відхилити на телефоні');
+  open();
+  await wait(4000);
+  await until(`!document.querySelector('.call')`, 'кінця минулого');
+  await js(`document.querySelector('.chat-call:not(.is-voice)').click()`);
+  await phoneSays(/phase INCOMING/, 'вхідного', 25000);
+  await wait(1000); phone('3-phone-ring');
+  tap('Отклонить');
+  await until(`!document.querySelector('.call') || /Не может|завершён/.test(document.querySelector('.call-status')?.textContent)`, 'відмови', 12000);
+  assert(!/FATAL EXCEPTION/.test(log()), 'застосунок упав');
+  console.log('УСЕ ПРАЦЮЄ');
+} catch (e) {
+  failed = true;
+  console.log('FAIL', e.message);
+  try { phone('fail-phone'); await shot('fail-web'); } catch { /* як є */ }
+} finally {
+  console.log(log().split('\n').slice(-60).join('\n'));
+  writeFileSync(`${OUT}/logcat.txt`, adb('logcat', '-d'));
+  chrome.kill();
+  process.exit(failed ? 1 : 0);
+}
