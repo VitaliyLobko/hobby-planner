@@ -2,6 +2,7 @@ package ua.vitaliylobko.raduvalka.call
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Dns
@@ -13,7 +14,11 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.InetAddress
 import java.net.UnknownHostException
+import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 fun JSONObject.str(k: String): String? = if (isNull(k)) null else optString(k)
 
@@ -27,6 +32,10 @@ object Api {
     var key: String?
         get() = prefs.getString("key", null)
         set(v) { prefs.edit().putString("key", v).apply() }
+    /** Друга частина посилання: нею телефони шифрують описи дзвінка, на сервер вона не йде. */
+    var secret: String?
+        get() = prefs.getString("secret", null)
+        set(v) { prefs.edit().putString("secret", v).apply() }
     /** 1 — «як телефонна розмова», 2 — «як музика» (див. Sound). */
     var sound: Int
         get() = prefs.getInt("sound", 1)
@@ -40,13 +49,37 @@ object Api {
     private val client = OkHttpClient.Builder().dns(SafeDns).callTimeout(20, TimeUnit.SECONDS).build()
 
     suspend fun get(path: String) = send(Request.Builder().url("$base/api/$path"))
-    suspend fun post(path: String, body: JSONObject) =
-        send(Request.Builder().url("$base/api/$path").post(body.toString().toRequestBody("application/json".toMediaType())))
+    suspend fun post(path: String, body: JSONObject): JSONObject {
+        for (k in listOf("offer", "answer")) body.str(k)?.let { body.put(k, seal(it)) }
+        return send(Request.Builder().url("$base/api/$path").post(body.toString().toRequestBody("application/json".toMediaType())))
+    }
 
     private suspend fun send(r: Request.Builder): JSONObject = withContext(Dispatchers.IO) {
         client.newCall(r.header("authorization", "Bearer $key").build()).execute().use {
             if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
-            JSONObject(it.body!!.string())
+            JSONObject(it.body!!.string()).also(::openAll)
+        }
+    }
+
+    // Той самий формат, що js/seal.js: «e1.» + base64url(iv ‖ AES-GCM)
+    private const val B64 = Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP
+    private fun aes(mode: Int, iv: ByteArray, s: String) = Cipher.getInstance("AES/GCM/NoPadding")
+        .apply { init(mode, SecretKeySpec(Base64.decode(s, B64), "AES"), GCMParameterSpec(128, iv)) }
+    private fun seal(text: String): String {
+        val s = secret ?: return text
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        return "e1." + Base64.encodeToString(iv + aes(Cipher.ENCRYPT_MODE, iv, s).doFinal(text.toByteArray()), B64)
+    }
+    private fun openAll(o: JSONObject) {
+        for (k in o.keys().asSequence().toList()) when (val v = o.get(k)) {
+            is JSONObject -> openAll(v)
+            is String -> if (v.startsWith("e1.")) secret?.let { s ->
+                // Чужий секрет — лишаємо як є, дзвінок скаже «подключи заново»
+                runCatching {
+                    val raw = Base64.decode(v.drop(3), B64)
+                    String(aes(Cipher.DECRYPT_MODE, raw.copyOf(12), s).doFinal(raw, 12, raw.size - 12))
+                }.onSuccess { o.put(k, it) }
+            }
         }
     }
 

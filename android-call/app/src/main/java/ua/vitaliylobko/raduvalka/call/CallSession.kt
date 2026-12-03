@@ -281,8 +281,8 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
                 if (caller && !answered && ans != null) {
                     answered = true
                     set(Phase.CONNECTING, "Соединяем…")
-                    remoteDesc(ans)
                     connectLimit()
+                    guard("Не получилось соединиться") { remoteDesc(ans) }
                 }
                 c.optJSONObject("reanswer")?.takeIf { caller && it.optInt("n") == n && applied != n }?.let { applied = n; remoteDesc(it.getString("sdp")) }
                 c.optJSONObject("reoffer")?.takeIf { !caller && liveAt != 0L && it.optInt("n") > handled }?.let {
@@ -308,6 +308,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         return d.await()
     }
     private suspend fun remoteDesc(json: String) {
+        if (json.startsWith("e1.")) error("подключи Звонилку в Радовалке заново")
         val j = JSONObject(json)
         sdp { pc!!.setRemoteDescription(it, SessionDescription(SessionDescription.Type.fromCanonicalForm(j.getString("type")), j.getString("sdp"))) }
     }

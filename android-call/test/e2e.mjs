@@ -15,6 +15,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const APP = 'ua.vitaliylobko.raduvalka.call';
 const KEY_VIN = 'kvin-aaaaaaaaaaaaaaaaaaaaaa';
 const KEY_VONA = 'kvona-aaaaaaaaaaaaaaaaaaaaa';
+const SECRET = 'A'.repeat(43); // описи дзвінка йдуть зашифровані, як у справжніх посиланнях
 
 // ── Сервер Радовалки й сама Радовалка
 const worker = (await import(pathToFileURL(`${ROOT}/worker/worker.js`))).default;
@@ -39,7 +40,8 @@ createServer((req, res) => {
 const adb = (...a) => execFileSync('adb', a, { maxBuffer: 1e8 });
 const phone = (f) => writeFileSync(`${OUT}/${f}.png`, adb('exec-out', 'screencap', '-p'));
 const log = () => adb('logcat', '-d', '-s', 'Raduvalka:*', 'AndroidRuntime:E').toString();
-const open = (auto) => { adb('logcat', '-c'); adb('shell', 'am', 'force-stop', APP); adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`, '--es', 'key', KEY_VIN, '--es', 'api', 'http://10.0.2.2:8787', ...(auto ? ['--es', 'auto', auto] : [])); };
+// Так само, як Радовалка: намір raduvalka-call://connect з ключем і дією
+const open = (call, id = '0') => { adb('logcat', '-c'); adb('shell', 'am', 'force-stop', APP); adb('shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-c', 'android.intent.category.BROWSABLE', '-d', 'raduvalka-call://connect', '-p', APP, '--es', 'key', `${KEY_VIN}.${SECRET}`, '--es', 'api', 'http://10.0.2.2:8787', ...(call ? ['--es', 'call', call, '--es', 'id', String(id)] : [])); };
 // Видима кнопка за написом (uiautomator не дочекається спокою екрана: годинник розмови йде щосекунди)
 const tap = (text) => adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`, '--es', 'tap', text);
 const phoneSays = async (re, what, ms = 30000) => { const t = Date.now(); while (Date.now() - t < ms) { if (re.test(log())) return; await wait(500); } throw new Error(`телефон: не дочекались ${what}`); };
@@ -70,7 +72,7 @@ try {
   await cmd('Page.navigate', { url: 'http://127.0.0.1:8102/' });
   await wait(1500);
   const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Kyiv' }).format(new Date());
-  await js(`localStorage.setItem('radovalka:key', '${KEY_VONA}'); localStorage.setItem('radovalka:call-debug', '1'); localStorage.setItem('radovalka:welcomed', '1'); localStorage.setItem('radovalka:cookie:vona', '${day}'); localStorage.setItem('radovalka:toured', '1'); localStorage.setItem('radovalka:push-ask', String(Date.now()))`);
+  await js(`localStorage.setItem('radovalka:key', '${KEY_VONA}'); localStorage.setItem('radovalka:secret', '${SECRET}'); localStorage.setItem('radovalka:call-debug', '1'); localStorage.setItem('radovalka:welcomed', '1'); localStorage.setItem('radovalka:cookie:vona', '${day}'); localStorage.setItem('radovalka:toured', '1'); localStorage.setItem('radovalka:push-ask', String(Date.now()))`);
   await cmd('Page.navigate', { url: 'http://127.0.0.1:8102/' });
   await wait(5000);
   await js(`document.querySelectorAll('.welcome, .update-pill, .tour, .cookie-layer, .push-ask').forEach((e) => e.remove())`);
@@ -102,10 +104,12 @@ try {
   phone('1-phone-ended');
 
   console.log('2. Радовалка дзвонить голосом, звонилка відповідає');
-  open('answer');
-  await wait(4000);
   await until(`!!document.querySelector('.chat-call.is-voice') && !document.querySelector('.call')`, 'кнопки дзвінка');
   await js(`document.querySelector('.chat-call.is-voice').click()`);
+  let ring;
+  for (let i = 0; i < 40 && !ring; i++) { await wait(500); ring = (await (await fetch('http://127.0.0.1:8787/api/call', { headers: { authorization: `Bearer ${KEY_VIN}` } })).json()).call; if (ring?.state !== 'ring') ring = null; }
+  assert(ring.offer.startsWith('e1.'), 'Радовалка не зашифрувала дзвінок — перевірка не та');
+  open('answer', ring.id);
   await until(mode('live'), 'розмови', 40000);
   await phoneSays(/phase LIVE/, 'розмови');
   await wait(6000);

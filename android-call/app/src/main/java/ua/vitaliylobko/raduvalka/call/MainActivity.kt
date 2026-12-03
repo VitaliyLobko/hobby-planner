@@ -66,7 +66,8 @@ class MainActivity : Activity() {
     }
     @Suppress("DEPRECATION")
     private val vibrator by lazy { getSystemService(Context.VIBRATOR_SERVICE) as Vibrator }
-    private var auto: String? = null // лише debug: перевірка без дотиків
+    private var answerId = 0L // цей дзвінок уже прийняли в Радовалці
+    private var goBack = false // прийшли з Радовалки — після дзвінка назад до неї
 
     private fun dp(x: Int) = (x * resources.displayMetrics.density).toInt()
     private fun vis(b: Boolean) = if (b) View.VISIBLE else View.GONE
@@ -130,7 +131,8 @@ class MainActivity : Activity() {
         askPermissions()
         CallSession.current?.let { bind(it) }
         draw()
-        take(intent)
+        // Повернення з «Недавніх» приносить старий намір — вдруге не дзвонимо
+        if (b == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) take(intent)
         scope.launch { while (true) { delay(1000); if (call?.phase == Phase.LIVE) draw() } }
         // ponytail: вхідні ловить лише відкрита звонилка; закриту розбудить Firebase, коли проба вдасться
         scope.launch { while (true) { if (shown && call == null && Api.key != null) poll(); delay(2000) } }
@@ -155,31 +157,39 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    /** Радовалка передала ключ (кнопка «Звонилка»). */
+    /** Радовалка передала ключ, а разом — чи подзвонити, чи відповісти (js/call.js, openDialer). */
     private fun take(i: Intent) {
         if (BuildConfig.DEBUG) {
             i.getStringExtra("api")?.let { Api.debugBase = it }
-            i.getStringExtra("auto")?.let { auto = it }
             i.getStringExtra("tap")?.let { t ->
                 val found = arrayListOf<View>().also { window.decorView.findViewsWithText(it, t, View.FIND_VIEWS_WITH_TEXT) }
                 found.first { it is Button && it.isShown }.performClick()
             }
         }
-        i.getStringExtra("key")?.let { offerKey(it) }
-        i.removeExtra("key")
-        when (auto) { "voice" -> { auto = null; dial(true) } "video" -> { auto = null; dial(false) } }
+        // Дзвонити й відповідати без дотику може лише той, хто знає наш ключ, а не будь-яка сторінка
+        offerKey(i.getStringExtra("key") ?: return) {
+            val what = i.getStringExtra("call") ?: return@offerKey
+            goBack = true
+            if (what != "answer") dial(what == "voice")
+            else {
+                answerId = i.getStringExtra("id")?.toLongOrNull() ?: 0L
+                if (call?.phase == Phase.INCOMING && seenId == answerId) answer() else scope.launch { poll() }
+            }
+        }
     }
-    private fun offerKey(k: String) {
-        if (!Regex("[A-Za-z0-9_-]{20,}").matches(k) || k == Api.key) return
-        val save = { Api.key = k; last = "Подключено к Радовалке"; draw() }
+    private fun offerKey(link: String, then: () -> Unit = {}) {
+        val (k, s) = Regex("([A-Za-z0-9_-]{20,})(?:\\.([A-Za-z0-9_-]{43}))?").matchEntire(link)?.destructured ?: return
+        val save = { Api.key = k; Api.secret = s.ifEmpty { null }; last = "Подключено к Радовалке"; draw(); then() }
+        if (k == Api.key && s == Api.secret.orEmpty()) then()
+        else if (Api.key == null || k == Api.key && Api.secret == null) save()
         // Інший ключ поверх наявного — лише з дозволу: посилання могла відкрити й чужа сторінка
-        if (Api.key == null) save() else AlertDialog.Builder(this).setMessage("Подключить звонилку к другой ссылке Радовалки?")
+        else AlertDialog.Builder(this).setMessage("Подключить Звонилку к другой ссылке Радовалки?")
             .setPositiveButton("Подключить") { _, _ -> save() }.setNegativeButton("Нет", null).show()
     }
     private fun pasteKey() {
-        val t = (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty().trim()
-        val k = Regex("#([A-Za-z0-9_-]{20,})(\\.[A-Za-z0-9_-]{43})?$").find(t)?.groupValues?.get(1)
-        if (k != null) offerKey(k) else { last = "Скопируй свою ссылку Радовалки и нажми ещё раз"; draw() }
+        val t = (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        offerKey(t.trim().substringAfter('#', ""))
+        if (Api.key == null) { last = "Скопируй свою ссылку Радовалки и нажми ещё раз"; draw() }
     }
 
     private suspend fun poll() {
@@ -188,7 +198,7 @@ class MainActivity : Activity() {
         if (call != null || c.optString("state") != "ring" || c.str("offer") == null || c.optLong("id") == seenId) return
         seenId = c.optLong("id")
         begin(CallSession(this, c.optBoolean("audio"), c))
-        if (auto == "answer") answer()
+        if (seenId == answerId) answer()
     }
 
     private fun allowed(): Boolean {
@@ -208,8 +218,14 @@ class MainActivity : Activity() {
         c.self.target = self
     }
 
+    private fun leave() {
+        if (!goBack) return
+        goBack = false
+        scope.launch { delay(2500); if (call == null) moveTaskToBack(true) }
+    }
+
     private fun draw() {
-        call?.takeIf { it.phase == Phase.ENDED }?.let { last = it.status; it.onChange = null; call = null; remote.clearImage(); self.clearImage() }
+        call?.takeIf { it.phase == Phase.ENDED }?.let { last = it.status; it.onChange = null; call = null; remote.clearImage(); self.clearImage(); leave() }
         val c = call
         val p = c?.phase
         val key = Api.key != null
