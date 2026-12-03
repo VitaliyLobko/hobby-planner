@@ -216,8 +216,8 @@ class MainActivity : Activity() {
         if (BuildConfig.DEBUG) {
             i.getStringExtra("api")?.let { Api.debugBase = it }
             i.getStringExtra("tap")?.let { t ->
+                touch(); draw() // у відеорозмові кнопки могли сховатись
                 val found = arrayListOf<View>().also { window.decorView.findViewsWithText(it, t, View.FIND_VIEWS_WITH_TEXT) }
-                touch(); draw()
                 generateSequence(found.first { it.isShown }) { it.parent as? View }.first { it.hasOnClickListeners() }.performClick()
             }
         }
