@@ -30,12 +30,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Радовалка передає свій ключ: intent://connect#Intent;scheme=raduvalka-call;package=…;S.key=…;end -->
+            <!-- Радовалка передає свій ключ: intent://go#Intent;scheme=raduvalka-call;package=…;S.key=…;end -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="raduvalka-call" android:host="connect" />
+                <data android:scheme="raduvalka-call" android:host="go" />
             </intent-filter>
         </activity>
 

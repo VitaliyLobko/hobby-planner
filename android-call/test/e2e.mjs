@@ -40,8 +40,8 @@ createServer((req, res) => {
 const adb = (...a) => execFileSync('adb', a, { maxBuffer: 1e8 });
 const phone = (f) => writeFileSync(`${OUT}/${f}.png`, adb('exec-out', 'screencap', '-p'));
 const log = () => adb('logcat', '-d', '-s', 'Raduvalka:*', 'AndroidRuntime:E').toString();
-// Так само, як Радовалка: намір raduvalka-call://connect з ключем і дією
-const open = (call, id = '0') => { adb('logcat', '-c'); adb('shell', 'am', 'force-stop', APP); adb('shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-c', 'android.intent.category.BROWSABLE', '-d', 'raduvalka-call://connect', '-p', APP, '--es', 'key', `${KEY_VIN}.${SECRET}`, '--es', 'api', 'http://10.0.2.2:8787', ...(call ? ['--es', 'call', call, '--es', 'id', String(id)] : [])); };
+// Так само, як Радовалка: намір raduvalka-call://go з ключем і дією
+const open = (call, id = '0') => { adb('logcat', '-c'); adb('shell', 'am', 'force-stop', APP); adb('shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-c', 'android.intent.category.BROWSABLE', '-d', 'raduvalka-call://go', '-p', APP, '--es', 'key', `${KEY_VIN}.${SECRET}`, '--es', 'api', 'http://10.0.2.2:8787', ...(call ? ['--es', 'call', call, '--es', 'id', String(id)] : [])); };
 // Видима кнопка за написом (uiautomator не дочекається спокою екрана: годинник розмови йде щосекунди)
 const tap = (text) => adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`, '--es', 'tap', text);
 const phoneSays = async (re, what, ms = 30000) => { const t = Date.now(); while (Date.now() - t < ms) { if (re.test(log())) return; await wait(500); } throw new Error(`телефон: не дочекались ${what}`); };
