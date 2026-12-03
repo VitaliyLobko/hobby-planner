@@ -134,6 +134,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         // Подзвонили одночасно — екран сам покаже вхідний
         if (r.optJSONObject("incoming") != null) { finish(null, "Вам уже звонят"); return }
         if (r.optBoolean("busy") || c == null) { finish(null, "Сейчас не получается, попробуй ещё раз"); return }
+        Api.partner = if (c.str("by") == "vin") "vona" else "vin"
         if (!r.optBoolean("reaches")) set(Phase.CALLING, "Звоним… Уведомления у второго выключены")
         watch()
     }

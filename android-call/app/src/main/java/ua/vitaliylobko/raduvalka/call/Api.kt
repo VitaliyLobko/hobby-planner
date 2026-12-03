@@ -36,6 +36,10 @@ object Api {
     var secret: String?
         get() = prefs.getString("secret", null)
         set(v) { prefs.edit().putString("secret", v).apply() }
+    /** Хто на тому кінці: vin / vona — дізнаємось із першого дзвінка. */
+    var partner: String?
+        get() = prefs.getString("partner", null)
+        set(v) { prefs.edit().putString("partner", v).apply() }
     /** 1 — «як телефонна розмова», 2 — «як музика» (див. Sound). */
     var sound: Int
         get() = prefs.getInt("sound", 1)
