@@ -341,7 +341,7 @@ class MainActivity : Activity() {
 
     private fun signals(p: Phase?) {
         if (p == Phase.INCOMING && ringtone == null) {
-            ringtone = RingtoneManager.getRingtone(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))
+            ringtone = RingtoneManager.getRingtone(this, Push.melody(this))
                 ?.apply { if (Build.VERSION.SDK_INT >= 28) isLooping = true; play() }
             val w = longArrayOf(0, 500, 300, 500, 1200)
             @Suppress("DEPRECATION")

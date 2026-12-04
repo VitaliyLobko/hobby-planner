@@ -43,6 +43,10 @@ object Api {
     var partner: String?
         get() = prefs.getString("partner", null)
         set(v) { prefs.edit().putString("partner", v).apply() }
+    /** Мелодія дзвінка, вибрана в «Звуках» Радовалки: res/raw/ring_<назва>. */
+    var ring: String
+        get() = prefs.getString("ring", null) ?: "marimba"
+        set(v) { prefs.edit().putString("ring", v).apply() }
     /** Адреса, на яку сервер шле сповіщення цьому телефону. */
     var push: String?
         get() = prefs.getString("push", null)

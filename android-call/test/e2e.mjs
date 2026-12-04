@@ -21,7 +21,7 @@ const SECRET = 'A'.repeat(43); // описи дзвінка йдуть заши�
 const worker = (await import(pathToFileURL(`${ROOT}/worker/worker.js`))).default;
 const sql = new DatabaseSync(':memory:');
 const stmt = (q, a = []) => ({ bind: (...x) => stmt(q, x), first: async (c) => { const r = sql.prepare(q).get(...a); return r ? (c ? r[c] : { ...r }) : null; }, all: async () => ({ results: sql.prepare(q).all(...a) }), run: async () => ({ success: true, meta: { changes: sql.prepare(q).run(...a).changes } }), exec: () => sql.prepare(q).run(...a) });
-const env = { DB: { prepare: (q) => stmt(q), batch: async (l) => { l.forEach((s) => s.exec()); return l.map(() => ({ success: true })); } }, KEY_VIN, KEY_VONA };
+const env = { DB: { prepare: (q) => stmt(q), batch: async (l) => { l.forEach((s) => s.exec()); return l.map(() => ({ success: true })); } }, KEY_VIN, KEY_VONA, APP_WAIT: 25000 }; // емулятор повільний: підтвердження чекаємо довше
 const vapid = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']);
 env.VAPID_PRIVATE = JSON.stringify(await crypto.subtle.exportKey('jwk', vapid.privateKey));
 createServer(async (req, res) => {
@@ -152,6 +152,15 @@ try {
   console.log('   Google відповів', t.status);
   await phoneSays(/push got test/, 'сповіщення', 60000);
   await wait(1500); adb('shell', 'cmd', 'statusbar', 'expand-notifications'); await wait(2000); phone('4-phone-note'); adb('shell', 'cmd', 'statusbar', 'collapse');
+  console.log('   лист: звонилка підтверджує, прочитано на іншому пристрої — прибирає');
+  const at = (path, key, body) => fetch(`http://127.0.0.1:8787/api/${path}`, { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  adb('logcat', '-c');
+  await at('letters', KEY_VONA, { kind: 'now', text: 'перевірка' });
+  await phoneSays(/push got letter/, 'сповіщення про лист', 60000);
+  for (let i = 0; i < 20 && sql.prepare("SELECT by FROM notes WHERE tag = 'letter'").get()?.by !== 'app'; i++) await wait(500);
+  assert.equal(sql.prepare("SELECT by FROM notes WHERE tag = 'letter'").get()?.by, 'app', 'звонилка не підтвердила сповіщення');
+  await at('push-seen', KEY_VIN, {});
+  await phoneSays(/push clear 1/, 'прибирання сповіщення', 60000);
   adb('shell', 'am', 'kill', APP);
   await until(`!document.querySelector('.call')`, 'кінця минулого');
   adb('shell', 'input', 'keyevent', 'SLEEP');
@@ -169,6 +178,7 @@ try {
   await js(`document.querySelector('.chat-call.is-voice').click()`);
   await phoneSays(/push got call/, 'push про дзвінок', 30000);
   await wait(2000); phone('4-phone-headsup');
+  assert(/ring_marimba/.test(adb('shell', 'dumpsys', 'notification').toString()), 'дзвінок не мелодією з Радовалки');
   await js(`document.querySelector('.call-end').click()`);
   await wait(5000); adb('shell', 'cmd', 'statusbar', 'expand-notifications'); await wait(1500); phone('4-phone-missed');
   assert(!/FATAL EXCEPTION/.test(log()), 'застосунок упав');

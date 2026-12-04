@@ -24,6 +24,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import org.unifiedpush.android.connector.FailedReason
 import org.unifiedpush.android.connector.PushService
@@ -45,11 +47,13 @@ class Push : PushService() {
         val k = endpoint.pubKeySet ?: return
         work.launch {
             runCatching {
-                Api.post("push", JSONObject().put("endpoint", endpoint.url).put("tz", TimeZone.getDefault().id)
+                val r = Api.post("push", JSONObject().put("endpoint", endpoint.url).put("ack", true).put("tz", TimeZone.getDefault().id)
                     .put("keys", JSONObject().put("p256dh", k.pubKey).put("auth", k.auth))
                     // «app» і модель: за ними сервер не дублює сповіщення в Chrome цього ж телефона
                     .put("diag", JSONObject().put("dev", "app ${Build.MODEL}")), "PUT")
-                Api.push = endpoint.url
+                r.str("ring")?.let { Api.ring = it }
+                // Вимкнули в «О Радовалке» — сервер мовчить, доки там не ввімкнуть
+                Api.push = if (r.optBoolean("off")) null else endpoint.url
             }.onSuccess { Log.i(TAG, "push ready") }.onFailure { Log.w(TAG, "push", it) }
         }
     }
@@ -59,11 +63,38 @@ class Push : PushService() {
     override fun onMessage(message: PushMessage, instance: String) {
         val n = runCatching { JSONObject(String(message.content)) }.getOrNull()
         if (!message.decrypted || n == null) return
+        n.optJSONArray("clear")?.let { clear(it); return }
         Log.i(TAG, "push got ${n.str("tag")}")
+        n.str("ring")?.let { Api.ring = it }
+        // Сповіщення заборонені — не підтверджуємо, його покаже Chrome
+        val id = n.str("n")?.takeIf { enabled(this) }
+        // Довго був без звʼязку чи спав: спершу питаємо, чи не показав уже Chrome
+        if (id != null && n.str("go") != "call" && System.currentTimeMillis() - n.optLong("at") > 10_000) {
+            work.launch { if (withTimeoutOrNull(5000) { shownByChrome(id) } != true) show(n) }
+            return
+        }
+        if (id != null) work.launch { shownByChrome(id) }
         if (n.str("tag") == "call") hushRing(this)
         if (n.str("go") == "call") ring(n) else show(n)
         // Сповіщення заборонили в налаштуваннях — хай далі приходять через Chrome
         if (!enabled(this)) sync(this)
+    }
+
+    /** Каже серверу «отримала». true — Chrome уже показав це сповіщення. */
+    private suspend fun shownByChrome(id: String): Boolean {
+        repeat(3) {
+            runCatching { return Api.post("push-got", JSONObject().put("n", id)).optBoolean("shown") }.onFailure { Log.w(TAG, "push ack", it) }
+            delay(1500)
+        }
+        return false
+    }
+
+    /** Чат прочитали на іншому пристрої. Новіше сповіщення з тим самим тегом має інший номер і лишається. */
+    private fun clear(ids: JSONArray) {
+        val read = (0 until ids.length()).map { ids.optString(it) }.toSet()
+        val mine = notes.activeNotifications.filter { it.notification.extras.getString("n") in read }
+        mine.forEach { notes.cancel(it.tag, it.id) }
+        Log.i(TAG, "push clear ${mine.size}")
     }
 
     private fun show(n: JSONObject) {
@@ -82,6 +113,7 @@ class Push : PushService() {
         val ok = n.optJSONObject("ok")
         val title = n.optJSONArray("actions")?.optJSONObject(0)?.str("title")
         if (ok != null && title != null) b.addAction(button(title, "ok", ok))
+        b.extras.putString("n", n.str("n"))
         notes.notify(tag, 0, b.build())
     }
 
@@ -151,14 +183,23 @@ class Push : PushService() {
                 if (channel == "quiet") return@apply
                 setPriority(Notification.PRIORITY_MAX)
                 setVibrate(VIBRO[channel])
-                setSound(RingtoneManager.getDefaultUri(if (channel == "ring") RingtoneManager.TYPE_RINGTONE else RingtoneManager.TYPE_NOTIFICATION))
+                setSound(if (channel == "ring") melody(ctx) else RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
             }
-            ctx.notes.createNotificationChannel(NotificationChannel(channel, NAMES[channel], if (channel == "quiet") NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_HIGH).apply {
+            // Звук каналу після створення не змінити — на кожну мелодію свій канал
+            val id = if (channel == "ring") "ring-${Api.ring}" else channel
+            if (channel == "ring") ctx.notes.notificationChannels.filter { it.id.startsWith("ring") && it.id != id }.forEach { ctx.notes.deleteNotificationChannel(it.id) }
+            ctx.notes.createNotificationChannel(NotificationChannel(id, NAMES[channel], if (channel == "quiet") NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_HIGH).apply {
                 VIBRO[channel]?.let { vibrationPattern = it; enableVibration(true) }
-                if (channel == "ring") setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+                if (channel == "ring") setSound(melody(ctx),
                     AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build())
             })
-            return Notification.Builder(ctx, channel).setColor(PINK)
+            return Notification.Builder(ctx, id).setColor(PINK)
+        }
+
+        /** За назвою, а не номером: номер ресурсу міняється з оновленням, а канал памʼятає адресу. Нової мелодії ще нема — дзвінок телефона. */
+        fun melody(ctx: Context): Uri = "ring_${Api.ring}".let {
+            if (ctx.resources.getIdentifier(it, "raw", ctx.packageName) == 0) RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            else Uri.parse("android.resource://${ctx.packageName}/raw/$it")
         }
 
         fun hushRing(ctx: Context) = ctx.notes.cancel("ring", 0)
