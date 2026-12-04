@@ -98,6 +98,16 @@ try {
   assert('audio' in a.out && 'video' in a.out, 'телефон не отримує звук або картинку');
   tap('Камера'); await wait(2500); await shot('1-web-phone-cam-off');
   tap('Камера'); await wait(1500); tap('Громко'); tap('Голос'); await wait(1500); phone('1-phone-buttons');
+  tap('Робот'); await phoneSays(/voice Робот/, 'смішного голосу', 5000); await wait(800); phone('1-phone-voice');
+  const heard = await stats();
+  await wait(2000);
+  assert((await stats()).in.audio > heard.in.audio + 20, 'зі смішним голосом звук не йде');
+  tap('Робот'); await phoneSays(/voice обычный/, 'звичайного голосу', 5000);
+  // Своє віконце — вліво донизу (pixel_4: 1080×2280, віконце вгорі праворуч)
+  adb('shell', 'input', 'swipe', '890', '240', '300', '1100', '600');
+  await phoneSays(/self at /, 'перетягування віконця', 5000); await wait(500); phone('1-phone-drag');
+  const [, sx, sy] = /self at (\d+),(\d+)/.exec(log());
+  assert(+sx < 300 && +sy > 700, `віконце не там: ${sx},${sy}`);
   const b = await stats();
   await wait(2000);
   assert((await stats()).in.video > b.in.video, 'після вимкнення камера не ожила');

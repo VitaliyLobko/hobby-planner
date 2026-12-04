@@ -3,13 +3,19 @@ package ua.vitaliylobko.raduvalka.call
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.Build
+import android.util.Log
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.TextureView
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -20,6 +26,7 @@ import org.webrtc.VideoFrame
 import org.webrtc.VideoSink
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.hypot
 
 const val CREAM = 0xFFFFF4FA.toInt()
 const val DARK = 0xFF24122B.toInt()
@@ -64,6 +71,42 @@ class RoundButton(ctx: Context, icon: Int, text: String, bg: Int, size: Int, onC
 
     // Коло натискається разом із підписом
     override fun dispatchSetPressed(pressed: Boolean) { image.isPressed = pressed }
+}
+
+/** Віконце, яке можна перетягнути будь-куди в межах екрана; кнопки всередині працюють, як завжди. */
+@SuppressLint("ViewConstructor")
+class DragBox(ctx: Context, private val onDrag: () -> Unit) : FrameLayout(ctx) {
+    private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
+    private var x0 = 0f
+    private var y0 = 0f
+    private var tx = 0f
+    private var ty = 0f
+    private var drag = false
+
+    private fun track(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) { x0 = e.rawX; y0 = e.rawY; tx = translationX; ty = translationY; drag = false }
+        else if (e.actionMasked == MotionEvent.ACTION_MOVE && hypot(e.rawX - x0, e.rawY - y0) > slop) drag = true
+        return drag
+    }
+    override fun onInterceptTouchEvent(e: MotionEvent) = track(e)
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (!track(e)) { if (e.actionMasked == MotionEvent.ACTION_UP) performClick(); return true }
+        onDrag()
+        val p = parent as View
+        val m = dp(8)
+        translationX = (tx + e.rawX - x0).coerceIn((p.paddingLeft + m - left).toFloat(), (p.width - p.paddingRight - m - right).toFloat())
+        translationY = (ty + e.rawY - y0).coerceIn((p.paddingTop + m - top).toFloat(), (p.height - p.paddingBottom - m - bottom).toFloat())
+        if (e.actionMasked == MotionEvent.ACTION_UP) Log.i(TAG, "self at ${x.toInt()},${y.toInt()}")
+        return true
+    }
+
+    // Біля краю екрана жест «назад» перехопив би перетягування
+    override fun onLayout(c: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(c, l, t, r, b)
+        if (Build.VERSION.SDK_INT >= 29) systemGestureExclusionRects = listOf(Rect(0, 0, width, height))
+    }
 }
 
 /** Своє віконце: TextureView, бо SurfaceView не вміє круглих кутів. */

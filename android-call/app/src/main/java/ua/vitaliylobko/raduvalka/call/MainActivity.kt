@@ -48,7 +48,7 @@ class MainActivity : Activity() {
     private val scope = MainScope()
     private lateinit var remote: SurfaceViewRenderer
     private lateinit var self: SelfView
-    private lateinit var selfBox: FrameLayout
+    private lateinit var selfBox: DragBox
     private lateinit var ui: FrameLayout
     private lateinit var info: LinearLayout
     private lateinit var avatar: View
@@ -63,6 +63,7 @@ class MainActivity : Activity() {
     private lateinit var loud: RoundButton
     private lateinit var gain: RoundButton
     private lateinit var cam: RoundButton
+    private lateinit var voices: View
     private lateinit var pulse: ObjectAnimator
     private var touched = 0L // останній дотик: у відеорозмові кнопки за 6 с ховаються
     private var calm = false
@@ -84,6 +85,7 @@ class MainActivity : Activity() {
 
     private fun dp(x: Int) = (x * resources.displayMetrics.density).toInt()
     private fun vis(b: Boolean) = if (b) View.VISIBLE else View.GONE
+    private fun toggle() { touched = if (calm) SystemClock.elapsedRealtime() else 0L; draw() }
     private fun touch() { touched = SystemClock.elapsedRealtime() }
 
     private fun round(icon: Int, text: String, bg: Int = PLAIN, size: Int = 58, onClick: () -> Unit) =
@@ -120,10 +122,11 @@ class MainActivity : Activity() {
         }
 
         self = SelfView(this)
-        selfBox = FrameLayout(this).apply {
+        selfBox = DragBox(this) { touch() }.apply {
             background = GradientDrawable().apply { setColor(DARK); cornerRadius = dp(18).toFloat() }
             foreground = GradientDrawable().apply { setStroke(dp(2), 0xB3FFF4FA.toInt()); cornerRadius = dp(18).toFloat() }
             clipToOutline = true
+            setOnClickListener { toggle() }
             addView(self)
             addView(ImageView(context).apply {
                 setImageResource(R.drawable.ic_flip)
@@ -163,7 +166,20 @@ class MainActivity : Activity() {
         loud = round(R.drawable.ic_loud, "Громко") { call?.toggleLoud() }
         gain = round(R.drawable.ic_gain, "Голос ×1") { call?.louder() }
         cam = round(R.drawable.ic_cam, "Камера") { call?.toggleCam() }
-        talk = column(row(mic, loud, gain, cam, round(R.drawable.ic_hang, "Завершить", RED) { call?.hangup() }))
+        voices = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            Voice.entries.forEach { v ->
+                addView(ImageView(context).apply {
+                    tag = v
+                    setImageResource(v.icon)
+                    contentDescription = v.title
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                    background = shape(PLAIN, dp(24).toFloat())
+                    setOnClickListener { touch(); call?.speakAs(v) }
+                }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { setMargins(dp(8), 0, dp(8), 0) })
+            }
+        }
+        talk = column(voices, row(mic, loud, gain, cam, round(R.drawable.ic_hang, "Завершить", RED) { call?.hangup() }))
         ring = column(row(round(R.drawable.ic_hang, "Отклонить", RED, 76) { call?.hangup() }, round(R.drawable.phone, "Ответить", GREEN, 76) { answer() }))
 
         ui = FrameLayout(this).apply {
@@ -176,7 +192,7 @@ class MainActivity : Activity() {
         setContentView(FrameLayout(this).apply {
             addView(remote, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(ui, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            setOnClickListener { touched = if (calm) SystemClock.elapsedRealtime() else 0L; draw() }
+            setOnClickListener { toggle() }
         })
 
         askPermissions()
@@ -216,7 +232,7 @@ class MainActivity : Activity() {
             i.getStringExtra("update")?.let { u -> work.launch { delay(4000); Update.install(applicationContext, u) } }
             i.getStringExtra("tap")?.let { t ->
                 touch(); draw() // у відеорозмові кнопки могли сховатись
-                val found = arrayListOf<View>().also { window.decorView.findViewsWithText(it, t, View.FIND_VIEWS_WITH_TEXT) }
+                val found = arrayListOf<View>().also { window.decorView.findViewsWithText(it, t, View.FIND_VIEWS_WITH_TEXT or View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION) }
                 generateSequence(found.first { it.isShown }) { it.parent as? View }.first { it.hasOnClickListeners() }.performClick()
             }
         }
@@ -304,6 +320,7 @@ class MainActivity : Activity() {
         connect.visibility = vis(!key)
         ring.visibility = vis(p == Phase.INCOMING)
         talk.visibility = vis(c != null && p != Phase.INCOMING && !calm)
+        voices.visibility = vis(p == Phase.LIVE)
         remote.visibility = vis(video)
         selfBox.visibility = vis(c?.camOn == true)
         info.visibility = vis(!calm)
@@ -313,7 +330,7 @@ class MainActivity : Activity() {
             title.textSize = if (video) 32f else 46f
             info.gravity = if (video) Gravity.START else Gravity.CENTER_HORIZONTAL
             info.layoutParams = FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, if (video) Gravity.TOP or Gravity.START else Gravity.CENTER)
-                .apply { if (video) setMargins(dp(20), dp(12), dp(130), 0) else setMargins(dp(24), 0, dp(24), dp(110)) }
+                .apply { if (video) setMargins(dp(20), dp(12), dp(130), 0) else setMargins(dp(24), 0, dp(24), dp(160)) }
         }
         status.gravity = if (video) Gravity.START else Gravity.CENTER
         val waiting = c != null && p != Phase.LIVE
@@ -324,6 +341,7 @@ class MainActivity : Activity() {
             loud.set(R.drawable.ic_loud, "Громко", if (c.loud) CREAM else PLAIN)
             gain.set(R.drawable.ic_gain, "Голос ×${c.gain}", if (c.gain > 1) CREAM else PLAIN)
             cam.set(if (c.camOn) R.drawable.ic_cam else R.drawable.ic_cam_off, "Камера", if (c.camOn) PLAIN else OFF)
+            Voice.entries.forEach { voices.findViewWithTag<View>(it).run { val on = c.speaker == it; if (isSelected != on) { isSelected = on; background = shape(if (on) CREAM else PLAIN, dp(24).toFloat()) } } }
             self.setMirror(c.front)
         }
         // Кнопки збоку телефона міняють саме гучність розмови

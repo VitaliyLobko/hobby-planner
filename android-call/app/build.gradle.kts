@@ -51,4 +51,5 @@ dependencies {
     // Звичайний Web Push через сервіси Google — без проєкту Firebase і його ключів
     implementation("org.unifiedpush.android:connector:3.3.6")
     implementation("org.unifiedpush.android:embedded-fcm-distributor:3.1.0")
+    testImplementation("junit:junit:4.13.2")
 }

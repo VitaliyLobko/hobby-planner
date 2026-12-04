@@ -26,6 +26,7 @@ import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
 import org.webrtc.EglBase
+import org.webrtc.ExternalAudioProcessingFactory
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
@@ -57,6 +58,9 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         var current: CallSession? = null
         val egl: EglBase by lazy { EglBase.create() }
         private var ready = false
+        private val fx = VoiceFx()
+        // Одна на весь застосунок: у самій WebRTC вона спільна, destroy() зламав би наступний дзвінок
+        private val processing by lazy { ExternalAudioProcessingFactory().apply { setCapturePostProcessing(fx) } }
         private const val TAG = "Raduvalka"
         // Живе довше за дзвінок: «поклав трубку» має доїхати до сервера й після кінця
         private val after = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -82,6 +86,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     var loud = !voice; private set
     /** Підсилення голосу другого до динаміка: придушення луни його враховує. */
     var gain = 1; private set
+    val speaker get() = fx.voice
 
     private var factory: PeerConnectionFactory? = null
     private var pc: PeerConnection? = null
@@ -181,7 +186,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         sound.speaker(loud)
         sound.full()
         val adm = sound.module()
-        val f = PeerConnectionFactory.builder().setAudioDeviceModule(adm)
+        val f = PeerConnectionFactory.builder().setAudioDeviceModule(adm).setAudioProcessingFactory(processing)
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext)).createPeerConnectionFactory()
         factory = f
@@ -388,6 +393,8 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     }
     fun toggleMic() { micOn = !micOn; audio?.setEnabled(micOn); onChange?.invoke() }
     fun toggleLoud() { loud = !loud; sound.speaker(loud); onChange?.invoke() }
+    /** Смішний голос; той самий удруге — знову свій. */
+    fun speakAs(v: Voice) { fx.voice = if (fx.voice == v) null else v; onChange?.invoke() }
     fun louder() { gain = gain % 3 + 1; remoteAudio?.setVolume(gain.toDouble()); onChange?.invoke() }
 
     // ── Кінець
@@ -405,6 +412,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         if (reason != null) { tell(JSONObject().put("bye", 1)); tellEnd(reason) }
         remote.target = null
         self.target = null
+        fx.voice = null
         current = null
         set(Phase.ENDED, text)
         app.stopService(Intent(app, CallService::class.java))
