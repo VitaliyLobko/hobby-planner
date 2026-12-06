@@ -84,8 +84,8 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     var camOn = false; private set
     var front = true; private set
     var loud = !voice; private set
-    /** Підсилення голосу другого до динаміка: придушення луни його враховує. */
-    var gain = 1; private set
+    /** Другого не чути зовсім: бічною кнопкою нижче мінімуму, який дає Android. */
+    @Volatile var hushed = false; private set
     val speaker get() = fx.voice
 
     private var factory: PeerConnectionFactory? = null
@@ -224,7 +224,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         override fun onTrack(t: RtpTransceiver) {
             when (val track = t.receiver.track()) {
                 is VideoTrack -> track.addSink(remote)
-                is AudioTrack -> { remoteAudio = track; track.setVolume(gain.toDouble()) }
+                is AudioTrack -> { remoteAudio = track; track.setVolume(if (hushed) 0.0 else 1.0) }
             }
         }
         override fun onDataChannel(d: DataChannel) { scope.launch { wire(d) } }
@@ -385,17 +385,28 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         tellCam()
         onChange?.invoke()
     }
+    /** Камера з іншого боку: у Samsung їх більше двох, і «наступна» могла б виявитись ширококутною тієї ж сторони. */
     fun flip() {
+        val cams = Camera2Enumerator(app)
+        val other = cams.deviceNames.firstOrNull { cams.isFrontFacing(it) != front } ?: return
         capturer?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
             override fun onCameraSwitchDone(f: Boolean) { scope.launch { front = f; onChange?.invoke() } }
             override fun onCameraSwitchError(e: String?) {}
-        })
+        }, other)
     }
     fun toggleMic() { micOn = !micOn; audio?.setEnabled(micOn); onChange?.invoke() }
     fun toggleLoud() { loud = !loud; sound.speaker(loud); onChange?.invoke() }
-    /** Смішний голос; той самий удруге — знову свій. */
-    fun speakAs(v: Voice) { fx.voice = if (fx.voice == v) null else v; onChange?.invoke() }
-    fun louder() { gain = gain % 3 + 1; remoteAudio?.setVolume(gain.toDouble()); onChange?.invoke() }
+    /** Смішний голос зі списку; null — свій. */
+    fun speakAs(v: Voice?) { fx.voice = v; onChange?.invoke() }
+    /** Бічні кнопки гучності: униз з мінімуму — тиша, угору з тиші — знову чути. */
+    fun volume(up: Boolean, mayHush: Boolean) {
+        val quiet = if (up) false else hushed || !sound.step(false) && mayHush
+        if (up && !hushed) sound.step(true)
+        if (quiet == hushed) return
+        hushed = quiet
+        remoteAudio?.setVolume(if (quiet) 0.0 else 1.0)
+        onChange?.invoke()
+    }
 
     // ── Кінець
     fun hangup() = finish(if (phase == Phase.INCOMING) "decline" else if (answered) "hangup" else "cancel", "Звонок завершён")
@@ -428,6 +439,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     }
 }
 
-private const val W = 640
-private const val H = 480
+// Стеля, як у месенджерів: на доброму звʼязку 720p, на поганому WebRTC сам опускає розмір і кадри
+private const val W = 1280
+private const val H = 720
 private const val FPS = 24

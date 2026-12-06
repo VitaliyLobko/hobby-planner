@@ -21,8 +21,11 @@ class Sound(private val ctx: Context) {
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
         .createAudioDeviceModule()
 
+    private var before = -1 // гучність розмови до дзвінка: після — повертаємо, а не лишаємо на максимумі
+
     @Suppress("DEPRECATION")
     fun start() {
+        before = am.getStreamVolume(stream)
         am.requestAudioFocus(null, stream, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
         am.mode = AudioManager.MODE_IN_COMMUNICATION
     }
@@ -38,9 +41,19 @@ class Sound(private val ctx: Context) {
     /** Гучність розмови в Android окрема й часто лишається на середині. */
     fun full() { runCatching { am.setStreamVolume(stream, am.getStreamMaxVolume(stream), 0) } }
 
+    /** Крок гучності розмови з бічних кнопок, і на гучному теж. false — далі нікуди: Android не опускає розмову нижче мінімуму. */
+    fun step(up: Boolean): Boolean {
+        val now = am.getStreamVolume(stream)
+        val min = if (Build.VERSION.SDK_INT >= 28) am.getStreamMinVolume(stream) else 1
+        val edge = if (up) now >= am.getStreamMaxVolume(stream) else now <= min
+        am.adjustStreamVolume(stream, if (edge) AudioManager.ADJUST_SAME else if (up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+        return !edge
+    }
+
     @Suppress("DEPRECATION")
     fun stop() {
         speaker(false)
+        if (before >= 0) runCatching { am.setStreamVolume(stream, before, 0) }
         am.mode = AudioManager.MODE_NORMAL
         am.abandonAudioFocus(null)
     }
