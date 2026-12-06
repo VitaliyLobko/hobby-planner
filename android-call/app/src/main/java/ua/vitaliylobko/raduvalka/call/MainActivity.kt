@@ -28,6 +28,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -87,6 +88,9 @@ class MainActivity : Activity() {
     private val vibrator by lazy { getSystemService(Context.VIBRATOR_SERVICE) as Vibrator }
     private var answerId = 0L // цей дзвінок уже прийняли в Радовалці
     private var goBack = false // прийшли з Радовалки — після дзвінка назад до неї
+    private lateinit var placeStop: View
+    private var placeAsk: Intent? = null // «Место» з Радовалки чекає дозволу на місце
+    private var placeSeen = 0L
 
     private fun dp(x: Int) = (x * resources.displayMetrics.density).toInt()
     private fun vis(b: Boolean) = if (b) View.VISIBLE else View.GONE
@@ -167,7 +171,8 @@ class MainActivity : Activity() {
 
         starters = row(round(R.drawable.phone, "Позвонить", GREEN, 76) { dial(true) }, round(R.drawable.ic_cam, "Видеозвонок", GREEN, 76) { dial(false) })
         connect = pill("Вставить ссылку Радовалки") { pasteKey() }
-        idle = column(starters, connect)
+        placeStop = pill("Перестать делиться местом") { startService(Intent(this, PlaceService::class.java).setAction(PlaceService.STOP)) }
+        idle = column(starters, connect, placeStop)
 
         mic = round(R.drawable.ic_mic, "Микрофон") { call?.toggleMic() }
         loud = round(R.drawable.ic_loud, "Громко") { call?.toggleLoud() }
@@ -209,13 +214,21 @@ class MainActivity : Activity() {
             setOnClickListener { toggle() }
         })
 
-        askPermissions()
+        // Прийшли поділитися місцем — питаємо лише про місце, мікрофон і камеру — коли дійде до дзвінка
+        if (!intent.hasExtra("place")) askPermissions()
         CallSession.current?.let { bind(it) }
         draw()
         // Повернення з «Недавніх» приносить старий намір — вдруге не дзвонимо
         if (b == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) take(intent)
         scope.launch { while (true) { delay(1000); if (call?.phase == Phase.LIVE) draw() } }
-        scope.launch { while (true) { if (shown && call == null && Api.key != null) poll(); delay(2000) } }
+        scope.launch {
+            while (true) {
+                if (shown && call == null && Api.key != null) poll()
+                // Місце зупинили (тут, у Радовалці, строк) — прибрати кнопку
+                if (placeSeen != PlaceService.running) { placeSeen = PlaceService.running; draw() }
+                delay(2000)
+            }
+        }
     }
 
     private fun askPermissions() {
@@ -227,7 +240,16 @@ class MainActivity : Activity() {
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); take(i) }
     override fun onStart() { super.onStart(); shown = true; Push.sync(this); Update.plan(this) }
     override fun onStop() { super.onStop(); shown = false }
-    override fun onRequestPermissionsResult(c: Int, p: Array<String>, r: IntArray) = Push.sync(this)
+    override fun onRequestPermissionsResult(c: Int, p: Array<String>, r: IntArray) {
+        Push.sync(this)
+        if (placeAsk == null) return
+        // Порожня відповідь — Android ще чекає на попередній запит; його відповідь і продовжить
+        if (c == PLACE && r.isNotEmpty() && r.none { it == PackageManager.PERMISSION_GRANTED }) {
+            placeAsk = null
+            last = "Без доступа к месту Звонилка его не пошлёт"
+            draw(); leave()
+        } else if (c != PLACE || r.isNotEmpty()) sharePlace()
+    }
     override fun onDestroy() {
         signals(null)
         pulse.cancel()
@@ -250,6 +272,7 @@ class MainActivity : Activity() {
                 generateSequence(found.first { it.isShown }) { it.parent as? View }.first { it.hasOnClickListeners() }.performClick()
             }
         }
+        if (i.hasExtra("place")) { place(i); return }
         if (i.hasExtra("ring")) {
             waking = true
             draw()
@@ -275,6 +298,36 @@ class MainActivity : Activity() {
         else AlertDialog.Builder(this).setMessage("Подключить Звонилку к другой ссылке Радовалки?")
             .setPositiveButton("Подключить") { _, _ -> save() }.setNegativeButton("Нет", null).show()
     }
+    /**
+     * «Место» з Радовалки (js/place.js): ключ і секрет ідуть службі, збережене підключення не міняємо —
+     * тестова пара на тому самому телефоні не переводить дзвінки на тестовий сервер.
+     */
+    private fun place(i: Intent) {
+        val started = i.getStringExtra("place")?.toLongOrNull() ?: return
+        val until = i.getStringExtra("until")?.toLongOrNull() ?: return
+        val (k, s) = Regex("([A-Za-z0-9_-]{20,})\\.([A-Za-z0-9_-]{43})").matchEntire(i.getStringExtra("key").orEmpty())?.destructured ?: return
+        if (Api.key == null) { Api.key = k; Api.secret = s; Push.sync(this) }
+        val go = {
+            placeAsk = Intent(this, PlaceService::class.java).putExtra("key", k).putExtra("secret", s)
+                .putExtra("started", started).putExtra("until", until)
+            goBack = true
+            sharePlace()
+        }
+        if (k == Api.key) go()
+        else AlertDialog.Builder(this).setMessage("Делиться местом по другой ссылке Радовалки?")
+            .setPositiveButton("Делиться") { _, _ -> go() }.setNegativeButton("Нет", null).show()
+    }
+    private fun sharePlace() {
+        val want = placeAsk ?: return
+        val loc = arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (loc.none { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) { requestPermissions(loc, PLACE); return }
+        placeAsk = null
+        // Службу з місцем Android дозволяє почати лише з видимого вікна й з дозволом — інакше Радовалка шле сама
+        val ok = runCatching { if (Build.VERSION.SDK_INT >= 26) startForegroundService(want) else startService(want) }
+        if (ok.isFailure) { Log.w(TAG, "place", ok.exceptionOrNull()); last = "Не получилось включить место" }
+        draw(); leave()
+    }
+
     private fun pasteKey() {
         val t = (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
         offerKey(t.trim().substringAfter('#', ""))
@@ -323,6 +376,7 @@ class MainActivity : Activity() {
         val key = Api.key != null
         title.text = when (Api.partner) { "vin" -> "Он"; "vona" -> "Она"; else -> if (c == null) "Звонилка" else "Радовалка" }
         status.text = when {
+            c == null && PlaceService.running != 0L -> "Делюсь местом до ${PlaceService.hhmm(PlaceService.until)}"
             c == null && !key -> last.ifEmpty { "Нажми на звонок в Радовалке или вставь свою ссылку" }
             c == null -> last.ifEmpty { if (Api.push != null) "Звонки придут, даже если её закрыть" else "Пока открыта, принимает звонки" }
             p == Phase.LIVE && c.status.isEmpty() -> ((SystemClock.elapsedRealtime() - c.liveAt) / 1000)
@@ -336,6 +390,7 @@ class MainActivity : Activity() {
         idle.visibility = vis(c == null)
         starters.visibility = vis(key)
         connect.visibility = vis(!key)
+        placeStop.visibility = vis(c == null && PlaceService.running != 0L)
         ring.visibility = vis(p == Phase.INCOMING)
         talk.visibility = vis(c != null && p != Phase.INCOMING && !calm)
         voice.visibility = vis(p == Phase.LIVE)
@@ -408,6 +463,7 @@ class MainActivity : Activity() {
     companion object {
         var shown = false
         private const val PLAIN_VOICE = "plain"
+        private const val PLACE = 2 // запит дозволу на місце
     }
 
     private fun signals(p: Phase?) {

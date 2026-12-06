@@ -23,6 +23,12 @@ import javax.crypto.spec.SecretKeySpec
 
 fun JSONObject.str(k: String): String? = if (isNull(k)) null else optString(k)
 
+/** Сервер відповів не 2xx: за кодом вирішуємо, зупинитись (409) чи спробувати ще. */
+class HttpError(val code: Int) : IOException("HTTP $code")
+
+/** Від чийого імені запит: зазвичай збережене підключення, а «Місце» — своє, з посилання, що його ввімкнуло. */
+class Who(val key: String?, val secret: String?)
+
 /** Той самий сервер, що й у Радовалки: ключ половини приходить із неї й лежить лише на цьому телефоні. */
 object Api {
     private lateinit var prefs: SharedPreferences
@@ -52,17 +58,19 @@ object Api {
         get() = prefs.getString("push", null)
         set(v) { prefs.edit().putString("push", v).apply() }
 
-    private val base: String
-        get() = debugBase ?: if (key.orEmpty().startsWith("test-")) "https://raduvalka-test.vitaliy-lobko.workers.dev"
+    private val me get() = Who(key, secret)
+    private fun base(k: String?) = debugBase ?: if (k.orEmpty().startsWith("test-")) "https://raduvalka-test.vitaliy-lobko.workers.dev"
         else "https://raduvalka.vitaliy-lobko.workers.dev"
 
     private val plain = OkHttpClient.Builder().callTimeout(8, TimeUnit.SECONDS).build()
     private val client = OkHttpClient.Builder().dns(SafeDns).callTimeout(20, TimeUnit.SECONDS).build()
 
-    suspend fun get(path: String) = send(Request.Builder().url("$base/api/$path"))
-    suspend fun post(path: String, body: JSONObject, method: String = "POST"): JSONObject {
-        for (k in listOf("offer", "answer")) body.str(k)?.let { body.put(k, seal(it)) }
-        return send(Request.Builder().url("$base/api/$path").method(method, body.toString().toRequestBody("application/json".toMediaType())))
+    suspend fun get(path: String, who: Who = me) = send(Request.Builder().url("${base(who.key)}/api/$path"), who)
+    suspend fun post(path: String, body: JSONObject, method: String = "POST", who: Who = me): JSONObject {
+        for (k in listOf("offer", "answer")) body.str(k)?.let { body.put(k, seal(it, who.secret)) }
+        // Місце без секрету не йде зовсім: відкритих координат на сервері бути не може
+        body.str("loc")?.let { body.put("loc", seal(it, who.secret ?: throw IOException("місце — лише зашифроване"))) }
+        return send(Request.Builder().url("${base(who.key)}/api/$path").method(method, body.toString().toRequestBody("application/json".toMediaType())), who)
     }
 
     /** «❤️ Я в порядке» зі сповіщення: разовий токен замість ключа. */
@@ -78,10 +86,10 @@ object Api {
         return r.body!!
     }
 
-    private suspend fun send(r: Request.Builder): JSONObject = withContext(Dispatchers.IO) {
-        client.newCall(r.header("authorization", "Bearer $key").build()).execute().use {
-            if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
-            JSONObject(it.body!!.string()).also(::openAll)
+    private suspend fun send(r: Request.Builder, who: Who): JSONObject = withContext(Dispatchers.IO) {
+        client.newCall(r.header("authorization", "Bearer ${who.key}").build()).execute().use {
+            if (!it.isSuccessful) throw HttpError(it.code)
+            JSONObject(it.body!!.string()).also { o -> openAll(o, who.secret) }
         }
     }
 
@@ -89,14 +97,14 @@ object Api {
     private const val B64 = Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP
     private fun aes(mode: Int, iv: ByteArray, s: String) = Cipher.getInstance("AES/GCM/NoPadding")
         .apply { init(mode, SecretKeySpec(Base64.decode(s, B64), "AES"), GCMParameterSpec(128, iv)) }
-    private fun seal(text: String): String {
-        val s = secret ?: return text
+    private fun seal(text: String, s: String?): String {
+        if (s == null) return text
         val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
         return "e1." + Base64.encodeToString(iv + aes(Cipher.ENCRYPT_MODE, iv, s).doFinal(text.toByteArray()), B64)
     }
-    private fun openAll(o: JSONObject) {
+    private fun openAll(o: JSONObject, secret: String?) {
         for (k in o.keys().asSequence().toList()) when (val v = o.get(k)) {
-            is JSONObject -> openAll(v)
+            is JSONObject -> openAll(v, secret)
             is String -> if (v.startsWith("e1.")) secret?.let { s ->
                 // Чужий секрет — лишаємо як є, дзвінок скаже «подключи заново»
                 runCatching {

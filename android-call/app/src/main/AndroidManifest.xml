@@ -17,6 +17,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <!-- «Место» з Радовалки (PlaceService): шле, де ти, поки строк не вийде -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <!-- Знайти встановлену Радовалку, щоб відкрити її за тапом по сповіщенню -->
@@ -58,6 +63,12 @@
             android:name=".CallService"
             android:exported="false"
             android:foregroundServiceType="microphone|camera" />
+
+        <!-- «Место»: точка йде й з погашеним екраном; без перезапуску системою -->
+        <service
+            android:name=".PlaceService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
 
         <service android:name=".Push" android:exported="false">
             <intent-filter><action android:name="org.unifiedpush.android.connector.PUSH_EVENT" /></intent-filter>

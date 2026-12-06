@@ -56,8 +56,8 @@ class Update : JobService() {
             try {
                 pi.openSession(id).use { s ->
                     Api.download(url).use { b -> s.openWrite("apk", 0, b.contentLength()).use { b.byteStream().copyTo(it); s.fsync(it) } }
-                    // Встановлення закриває застосунок — посеред розмови не можна
-                    if (MainActivity.shown || CallSession.current != null) throw IOException("зараз не час")
+                    // Встановлення закриває застосунок — посеред розмови й поки ділимось місцем не можна
+                    if (MainActivity.shown || CallSession.current != null || PlaceService.running != 0L) throw IOException("зараз не час")
                     s.commit(PendingIntent.getBroadcast(ctx, 3, Intent(ctx, UpdateResult::class.java),
                         PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0).intentSender)
                 }
