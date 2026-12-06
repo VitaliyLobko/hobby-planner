@@ -325,7 +325,9 @@ class MainActivity : Activity() {
         // Службу з місцем Android дозволяє почати лише з видимого вікна й з дозволом — інакше Радовалка шле сама
         val ok = runCatching { if (Build.VERSION.SDK_INT >= 26) startForegroundService(want) else startService(want) }
         if (ok.isFailure) { Log.w(TAG, "place", ok.exceptionOrNull()); last = "Не получилось включить место" }
-        draw(); leave()
+        draw()
+        // Одразу назад: місце могли ввімкнути з «Нужна помощь» — там пишеться голосове
+        if (goBack) { goBack = false; scope.launch { delay(300); if (call == null) moveTaskToBack(true) } }
     }
 
     private fun pasteKey() {
