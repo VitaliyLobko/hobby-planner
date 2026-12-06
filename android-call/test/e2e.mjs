@@ -75,7 +75,7 @@ try {
   await cmd('Page.navigate', { url: 'http://127.0.0.1:8102/' });
   await wait(1500);
   const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Kyiv' }).format(new Date());
-  await js(`localStorage.setItem('radovalka:key', '${KEY_VONA}'); localStorage.setItem('radovalka:secret', '${SECRET}'); localStorage.setItem('radovalka:call-debug', '1'); localStorage.setItem('radovalka:welcomed', '1'); localStorage.setItem('radovalka:cookie:vona', '${day}'); localStorage.setItem('radovalka:toured', '1'); localStorage.setItem('radovalka:push-ask', String(Date.now()))`);
+  await js(`localStorage.setItem('radovalka:key', '${KEY_VONA}'); localStorage.setItem('radovalka:secret', '${SECRET}'); localStorage.setItem('radovalka:call-debug', '1'); localStorage.setItem('radovalka:welcomed', '1'); localStorage.setItem('radovalka:cookie:vona', '${day}'); localStorage.setItem('radovalka:toured', '1'); localStorage.setItem('radovalka:push-ask', String(Date.now())); localStorage.setItem('radovalka:place', '1')`);
   await cmd('Page.navigate', { url: 'http://127.0.0.1:8102/' });
   await wait(5000);
   await js(`document.querySelectorAll('.welcome, .update-pill, .tour, .cookie-layer, .push-ask').forEach((e) => e.remove())`);
@@ -193,7 +193,61 @@ try {
   await wait(5000); adb('shell', 'cmd', 'statusbar', 'expand-notifications'); await wait(1500); phone('4-phone-missed');
   assert(!/FATAL EXCEPTION/.test(log()), 'застосунок упав');
 
-  console.log('5. Звонилка оновлює себе без запитань');
+  console.log('5. «Место»: звонилка шле місце у фоні, у Радовалці — картка з картою');
+  adb('shell', 'cmd', 'statusbar', 'collapse');
+  adb('shell', 'cmd', 'location', 'set-location-enabled', 'true');
+  // Як справжній GPS: точка приходить знову й знову, а не раз (служба питає раз на хвилину)
+  const geo = (lat, lon) => adb('emu', 'geo', 'fix', String(lon), String(lat));
+  const api = (path, key, method, body) => fetch(`http://127.0.0.1:8787/api/${path}`, { method, headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
+  const placeDoc = () => JSON.parse(sql.prepare("SELECT v FROM docs WHERE k = 'place:vin'").get()?.v || 'null');
+  const aes = await crypto.subtle.importKey('raw', Buffer.from(SECRET, 'base64url'), 'AES-GCM', false, ['decrypt']);
+  const unseal = async (s) => { const raw = Buffer.from(s.slice(3), 'base64url'); return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.subarray(0, 12) }, aes, raw.subarray(12)))); };
+  const sharePlace = async () => {
+    const { place } = await (await api('place', KEY_VIN, 'POST', { mins: 15, dev: 'e2ezvonilka' })).json();
+    adb('logcat', '-c');
+    adb('shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-c', 'android.intent.category.BROWSABLE', '-d', 'raduvalka-call://go', '-p', APP, '--es', 'key', `${KEY_VIN}.${SECRET}`, '--es', 'api', 'http://10.0.2.2:8787', '--es', 'place', String(place.started), '--es', 'until', String(place.until));
+    return place;
+  };
+  const point = async (lat, lon, what, ms = 150000) => {
+    const t = Date.now();
+    while (Date.now() - t < ms) {
+      geo(lat, lon);
+      await wait(5000);
+      const d = placeDoc();
+      if (d?.loc?.startsWith('e1.') && d.by === 'dialer') { const p = await unseal(d.loc); if (Math.abs(p.lat - lat) < 1e-4 && Math.abs(p.lon - lon) < 1e-4) return p; }
+    }
+    throw new Error(`місце: не дочекались ${what} (${JSON.stringify(placeDoc())?.slice(0, 200)})`);
+  };
+  geo(50.4501, 30.5234);
+  await sharePlace();
+  await phoneSays(/place start/, 'служби місця', 20000);
+  const p1 = await point(50.4501, 30.5234, 'першої точки');
+  console.log('   точка', JSON.stringify(p1));
+  assert(!JSON.stringify(placeDoc()).includes('50.45'), 'на сервері відкриті координати');
+  assert(/Делюсь местом до/.test(adb('shell', 'dumpsys', 'notification', '--noredact').toString()), 'нема сповіщення «Делюсь местом»');
+  await until(`(document.querySelector('.place-card:not(.is-mine) .place-map')?.href || '').includes('50.4501,30.5234')`, 'картки «Он делится местом»', 30000);
+  await shot('5-web-place');
+  adb('shell', 'cmd', 'statusbar', 'expand-notifications'); await wait(1500); phone('5-phone-place'); adb('shell', 'cmd', 'statusbar', 'collapse');
+  await point(50.455, 30.53, 'нової точки після зсуву');
+  await until(`(document.querySelector('.place-card:not(.is-mine) .place-map')?.href || '').includes('50.455,30.53')`, 'нової точки на картці', 30000);
+  // «Перестать делиться местом» у самій Звонилці: сервер знає, сповіщення зникло
+  adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`); await wait(2500); phone('5-phone-idle');
+  tap('Перестать делиться местом');
+  await phoneSays(/place stopped by me/, 'зупинки зі Звонилки', 15000);
+  assert(placeDoc()?.stopped && !placeDoc().loc, 'сервер не знає про зупинку');
+  await until(`!document.querySelector('.place-card')`, 'зникнення картки', 30000);
+  assert(!/Делюсь местом до/.test(adb('shell', 'dumpsys', 'notification', '--noredact').toString()), 'сповіщення лишилось');
+  // Зупинили в Радовалці (DELETE) — служба дізнається сама й гасне
+  await sharePlace();
+  await point(50.4501, 30.5234, 'точки другої роздачі');
+  await api('place', KEY_VIN, 'DELETE');
+  await phoneSays(/place stopped elsewhere|place stop 409/, 'зупинки з Радовалки', 100000);
+  await wait(1500);
+  assert(!/Делюсь местом до/.test(adb('shell', 'dumpsys', 'notification', '--noredact').toString()), 'сповіщення лишилось після зупинки з Радовалки');
+  assert(!/FATAL EXCEPTION/.test(log()), 'застосунок упав');
+  adb('shell', 'input', 'keyevent', 'HOME');
+
+  console.log('6. Звонилка оновлює себе без запитань');
   adb('shell', 'cmd', 'statusbar', 'collapse'); await wait(1000);
   // Цей дозвіл людина дає один раз, коли підтверджує перше оновлення
   adb('shell', 'appops', 'set', APP, 'REQUEST_INSTALL_PACKAGES', 'allow');
