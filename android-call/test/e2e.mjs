@@ -21,7 +21,7 @@ const SECRET = 'A'.repeat(43); // описи дзвінка йдуть заши�
 const worker = (await import(pathToFileURL(`${ROOT}/worker/worker.js`))).default;
 const sql = new DatabaseSync(':memory:');
 const stmt = (q, a = []) => ({ bind: (...x) => stmt(q, x), first: async (c) => { const r = sql.prepare(q).get(...a); return r ? (c ? r[c] : { ...r }) : null; }, all: async () => ({ results: sql.prepare(q).all(...a) }), run: async () => ({ success: true, meta: { changes: sql.prepare(q).run(...a).changes } }), exec: () => sql.prepare(q).run(...a) });
-const env = { DB: { prepare: (q) => stmt(q), batch: async (l) => { l.forEach((s) => s.exec()); return l.map(() => ({ success: true })); } }, KEY_VIN, KEY_VONA, APP_WAIT: 25000, DEVICES: '1' }; // емулятор повільний: підтвердження чекаємо довше
+const env = { DB: { prepare: (q) => stmt(q), batch: async (l) => { l.forEach((s) => s.exec()); return l.map(() => ({ success: true })); } }, KEY_VIN, KEY_VONA, APP_WAIT: 25000, DEVICES: '1', SECRET_ENROL: '1' }; // емулятор повільний: підтвердження чекаємо довше
 // Чим телефон стукає на сервер: своїм токеном пристрою чи ключем із посилання (успішні відповіді)
 const phoneAuth = { token: 0, key: 0, denied: 0, seen: new Set() };
 const vapid = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']);
@@ -336,6 +336,12 @@ try {
   assert((await api('devices', KEY_VIN, 'POST', { pub: somePub(), th: await sha(radTok), have: true, proof, name: 'Android · Chrome' })).ok, 'Радовалка vin не стала пристроєм');
   assert((await api('devices', radTok, 'POST', { pub: somePub(), th: await sha(zvTok), have: true, proof, name: 'Android · Звонилка' })).ok, 'Радовалка не завела запис Звонилці');
   assert(dialers().length === 2, 'має бути два записи Звонилки: її власний і від Радовалки');
+  // Крок 5: далі по секрету без токена не підключитись — Звонилка живе лише токеном від Радовалки
+  env.SECRET_ENROL = '';
+  const strict = await api('devices', KEY_VIN, 'POST', { pub: somePub(), th: await sha(`dev-${b64(32)}`), have: true, proof, name: 'Android · Звонилка' });
+  const strictErr = (await strict.json().catch(() => ({}))).error;
+  console.log('   ключ+секрет без токена:', strict.status, strictErr);
+  assert(strict.status === 403 && strictErr === 'need-device', 'крок 5: ключ+секрет без токена мав отримати 403 need-device');
   open(null, '0', ['--es', 'tok', zvTok]);
   await phoneSays(/device token from Radovalka/, 'що Звонилка взяла токен від Радовалки', 20000);
   await phoneSays(/old device row dropped/, 'що Звонилка прибрала свій старий запис', 20000);
@@ -363,6 +369,7 @@ try {
   console.log('   телефон ходив:', [...phoneAuth.seen].map((a) => (a === `Bearer ${zvTok}` ? 'токен від Радовалки' : a.startsWith('Bearer dev-') ? 'інший токен' : 'ключ')), 'відмов', phoneAuth.denied);
   assert(phoneAuth.seen.has(`Bearer ${zvTok}`) && phoneAuth.seen.size === 1 && phoneAuth.denied === 0, 'звонилка ходила не токеном від Радовалки');
   env.LINK_ONLY = '';
+  env.SECRET_ENROL = '1';
   adb('shell', 'input', 'keyevent', 'WAKEUP'); adb('shell', 'wm', 'dismiss-keyguard'); adb('shell', 'input', 'keyevent', 'HOME');
 
   console.log('6. Звонилка оновлює себе без запитань');
