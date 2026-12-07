@@ -342,6 +342,11 @@ try {
   const zvTh = await sha(zvTok);
   console.log('   записи Звонилки:', dialers().length, 'той, що від Радовалки:', dialers()[0]?.th === zvTh);
   assert(dialers().length === 1 && dialers()[0].th === zvTh, 'лишився не той запис Звонилки або два');
+  // Радовалка кладе той самий S.tok у кожен намір — повторний не має прибирати її ж запис
+  open(null, '0', ['--es', 'tok', zvTok]);
+  await wait(6000);
+  console.log('   вдруге той самий токен: записи', dialers().length, 'прибирала знову:', /old device row dropped/.test(log()));
+  assert(dialers().length === 1 && dialers()[0].th === zvTh && !/device token from Radovalka|old device row dropped/.test(log()), 'повторний S.tok зламав запис Звонилки');
   adb('shell', 'input', 'keyevent', 'HOME');
   phoneAuth.denied = 0;
   phoneAuth.seen.clear();
