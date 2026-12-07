@@ -297,6 +297,35 @@ try {
   env.LINK_ONLY = '';
   adb('shell', 'input', 'keyevent', 'WAKEUP'); adb('shell', 'wm', 'dismiss-keyguard'); adb('shell', 'input', 'keyevent', 'HOME');
 
+  console.log('5в. Звонилка без токена (як у неї до оновлення), LINK_ONLY: дзвінок при закритій — сама стає пристроєм і дзвінок доходить');
+  // Застрягти на ключі з секретом: запис стерто, маршрут пристроїв вимкнено — старий токен мертвий, новий не отримати
+  env.DEVICES = '';
+  sql.prepare("DELETE FROM devices WHERE side = 'vin' AND name = 'Android · Звонилка'").run();
+  open();
+  await phoneSays(/device enrol http 404/, 'спроби реєстрації без маршруту пристроїв', 30000);
+  await wait(1500);
+  assert(dialers().length === 0, 'звонилка стала пристроєм без маршруту');
+  adb('shell', 'input', 'keyevent', 'HOME');
+  env.DEVICES = '1';
+  env.LINK_ONLY = '1';
+  phoneAuth.denied = 0;
+  adb('shell', 'am', 'kill', APP); adb('logcat', '-c');
+  await until(`!document.querySelector('.call')`, 'кінця минулого');
+  adb('shell', 'input', 'keyevent', 'SLEEP');
+  await wait(2000);
+  await js(`document.querySelector('.chat-call.is-voice').click()`);
+  await phoneSays(/push got call/, 'push про дзвінок (5в)', 30000);
+  let rang = true;
+  await phoneSays(/phase INCOMING/, 'вхідного без токена при LINK_ONLY', 25000).catch((e) => { rang = false; console.log('  ', e.message); });
+  await wait(1000); phone('5c-phone-ring');
+  if (rang) tap('Отклонить');
+  await until(`!document.querySelector('.call') || /Не может|завершён|не ответил/i.test(document.querySelector('.call-status')?.textContent)`, 'кінця дзвінка (5в)', 40000).catch(() => js(`document.querySelector('.call-end, .call-hang')?.click()`));
+  console.log('   вхідний:', rang, 'пристрій:', JSON.stringify(dialers().map((d) => d.state)), 'відмов 403:', phoneAuth.denied);
+  assert(rang, 'звонилка без токена при LINK_ONLY не показала вхідний');
+  assert(dialers().length === 1 && dialers()[0].state === 'ok', 'звонилка не стала пристроєм при LINK_ONLY');
+  env.LINK_ONLY = '';
+  adb('shell', 'input', 'keyevent', 'WAKEUP'); adb('shell', 'wm', 'dismiss-keyguard'); adb('shell', 'input', 'keyevent', 'HOME');
+
   console.log('6. Звонилка оновлює себе без запитань');
   adb('shell', 'cmd', 'statusbar', 'collapse'); await wait(1000);
   // Цей дозвіл людина дає один раз, коли підтверджує перше оновлення
