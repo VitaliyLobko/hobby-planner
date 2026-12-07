@@ -21,7 +21,9 @@ const SECRET = 'A'.repeat(43); // описи дзвінка йдуть заши�
 const worker = (await import(pathToFileURL(`${ROOT}/worker/worker.js`))).default;
 const sql = new DatabaseSync(':memory:');
 const stmt = (q, a = []) => ({ bind: (...x) => stmt(q, x), first: async (c) => { const r = sql.prepare(q).get(...a); return r ? (c ? r[c] : { ...r }) : null; }, all: async () => ({ results: sql.prepare(q).all(...a) }), run: async () => ({ success: true, meta: { changes: sql.prepare(q).run(...a).changes } }), exec: () => sql.prepare(q).run(...a) });
-const env = { DB: { prepare: (q) => stmt(q), batch: async (l) => { l.forEach((s) => s.exec()); return l.map(() => ({ success: true })); } }, KEY_VIN, KEY_VONA, APP_WAIT: 25000 }; // емулятор повільний: підтвердження чекаємо довше
+const env = { DB: { prepare: (q) => stmt(q), batch: async (l) => { l.forEach((s) => s.exec()); return l.map(() => ({ success: true })); } }, KEY_VIN, KEY_VONA, APP_WAIT: 25000, DEVICES: '1' }; // емулятор повільний: підтвердження чекаємо довше
+// Чим телефон стукає на сервер: своїм токеном пристрою чи ключем із посилання (успішні відповіді)
+const phoneAuth = { token: 0, key: 0 };
 const vapid = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']);
 env.VAPID_PRIVATE = JSON.stringify(await crypto.subtle.exportKey('jwk', vapid.privateKey));
 createServer(async (req, res) => {
@@ -30,6 +32,7 @@ createServer(async (req, res) => {
   for await (const c of req) chunks.push(c);
   const out = await worker.fetch(new Request(`http://127.0.0.1:8787${req.url}`, { method: req.method, headers: req.headers, body: chunks.length ? Buffer.concat(chunks) : undefined }), env, { waitUntil: (p) => p?.catch?.((e) => console.error('waitUntil', e.message)) });
   if (req.url.includes('/call') && req.method === 'POST') console.log('  api', req.url, out.status);
+  if (/okhttp/i.test(req.headers['user-agent'] || '') && out.ok) phoneAuth[/^Bearer (test-)?dev-/.test(req.headers.authorization || '') ? 'token' : 'key']++;
   res.writeHead(out.status, Object.fromEntries(out.headers));
   res.end(Buffer.from(await out.arrayBuffer()));
 }).listen(8787, '127.0.0.1');
@@ -79,6 +82,12 @@ try {
   await cmd('Page.navigate', { url: 'http://127.0.0.1:8102/' });
   await wait(5000);
   await js(`document.querySelectorAll('.welcome, .update-pill, .tour, .cookie-layer, .push-ask').forEach((e) => e.remove())`);
+  // Відбиток доказу секрету закріплює наперед «браузер» (WebCrypto, як js/devices.js): звонилка мусить порахувати той самий
+  const raw = await crypto.subtle.importKey('raw', Buffer.from(SECRET, 'base64url'), 'HKDF', false, ['deriveBits']);
+  const proof = Buffer.from(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: new TextEncoder().encode('radovalka-verify-v1') }, raw, 256)).toString('base64url');
+  const ph = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(proof))).toString('hex');
+  sql.prepare('INSERT INTO docs (k, v, updated) VALUES (?, ?, ?)').run('seal-verify', JSON.stringify({ h: ph, at: 1 }), 1);
+  const dialers = () => sql.prepare("SELECT * FROM devices WHERE side = 'vin' AND name = 'Android · Звонилка'").all();
 
   console.log('1. Звонилка дзвонить з відео, Радовалка відповідає');
   open('video');
@@ -115,6 +124,9 @@ try {
   await until(`!document.querySelector('.call') || ${mode('end')} || document.querySelector('.call-status')?.textContent.includes('завершён')`, 'кінця', 8000);
   await wait(4000);
   phone('1-phone-ended');
+  console.log('   пристрій:', JSON.stringify(dialers().map((d) => d.state)), 'запити телефона', JSON.stringify(phoneAuth));
+  assert(dialers().length === 1 && dialers()[0].state === 'ok', 'звонилка не стала своїм пристроєм');
+  assert(phoneAuth.token > 0, 'звонилка ходить ключем, а не своїм токеном');
 
   console.log('2. Радовалка дзвонить голосом, звонилка відповідає');
   await until(`!!document.querySelector('.chat-call.is-voice') && !document.querySelector('.call')`, 'кнопки дзвінка');
@@ -221,6 +233,9 @@ try {
   // «На карте» у неї — та сама точка (з точністю GPS емулятора, він дає 50.450098 замість 50.4501)
   const cardAt = (lat, lon) => `(() => { const a = document.querySelector('.place-card:not(.is-mine) .place-map'); if (!a) return false;
     const [y, x] = (new URL(a.href).searchParams.get('q') || '').split(',').map(Number); return Math.abs(y - ${lat}) < 1e-4 && Math.abs(x - ${lon}) < 1e-4; })()`;
+  // Пристрій «відключили»: старий токен мертвий — звонилка мусить піти ключем і зареєструватись знову тим самим записом
+  sql.prepare("UPDATE devices SET th = ? WHERE side = 'vin' AND name = 'Android · Звонилка'").run('0'.repeat(64));
+  const tokenBefore = phoneAuth.token;
   geo(50.4501, 30.5234);
   await sharePlace();
   await phoneSays(/place start/, 'служби місця', 20000);
@@ -230,9 +245,13 @@ try {
   assert(/Делюсь местом до/.test(adb('shell', 'dumpsys', 'notification', '--noredact').toString()), 'нема сповіщення «Делюсь местом»');
   await until(cardAt(50.4501, 30.5234), 'картки «Он делится местом»', 30000);
   await shot('5-web-place');
+  for (let i = 0; i < 40 && dialers()[0]?.th === '0'.repeat(64); i++) await wait(500);
+  console.log('   після відключення:', dialers().length, 'запис(и), токен', dialers()[0]?.th === '0'.repeat(64) ? 'старий' : 'новий');
+  assert(dialers().length === 1 && dialers()[0].th !== '0'.repeat(64), 'звонилка не зареєструвалась знову тим самим записом');
   adb('shell', 'cmd', 'statusbar', 'expand-notifications'); await wait(1500); phone('5-phone-place'); adb('shell', 'cmd', 'statusbar', 'collapse');
   await point(50.455, 30.53, 'нової точки після зсуву');
   await until(cardAt(50.455, 30.53), 'нової точки на картці', 30000);
+  assert(phoneAuth.token > tokenBefore, 'після нової реєстрації звонилка не повернулась на токен');
   // «Перестать делиться местом» у самій Звонилці: сервер знає, сповіщення зникло
   adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`); await wait(2500); phone('5-phone-idle');
   tap('Перестать делиться местом');

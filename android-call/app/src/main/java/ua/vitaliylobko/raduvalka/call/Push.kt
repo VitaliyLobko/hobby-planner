@@ -209,6 +209,7 @@ class Push : PushService() {
         fun sync(ctx: Context) {
             val app = ctx.applicationContext
             if (Api.key == null) return
+            Api.enrolLater()
             work.launch {
                 runCatching {
                     if (enabled(app)) {

@@ -3,7 +3,13 @@ package ua.vitaliylobko.raduvalka.call
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Base64
+import android.util.Log
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
@@ -86,10 +92,51 @@ object Api {
         return r.body!!
     }
 
-    private suspend fun send(r: Request.Builder, who: Who): JSONObject = withContext(Dispatchers.IO) {
-        client.newCall(r.header("authorization", "Bearer ${who.key}").build()).execute().use {
+    private suspend fun send(r: Request.Builder, who: Who, token: Boolean = true): JSONObject = withContext(Dispatchers.IO) {
+        val t = if (token) tokenFor(who.key) else null
+        client.newCall(r.header("authorization", "Bearer ${t ?: who.key}").build()).execute().use {
+            // Токен більше не діє (пристрій відключили в Радовалці) — цей самий запит ключем, а пристрій зареєструвати знову
+            if (it.code == 401 && t != null) {
+                dropToken(t)
+                enrolLater()
+                return@withContext send(r, who, false)
+            }
             if (!it.isSuccessful) throw HttpError(it.code)
             JSONObject(it.body!!.string()).also { o -> openAll(o, who.secret) }
+        }
+    }
+
+    // ── Свій пристрій пари: токен замість ключа з посилання (Радовалка, крок 3)
+    /** Відкритий ключ — один на встановлення: за ним сервер упізнає той самий запис і не плодить нових. */
+    private val pub: String
+        get() = prefs.getString("dpub", null) ?: Base64.encodeToString(Device.newPub(), B64).also { prefs.edit().putString("dpub", it).apply() }
+    /** Токен діє лише для ключа, з яким його реєстрували: інша пара (тестова) — свій запис і свій токен. */
+    private fun tokenFor(k: String?): String? = prefs.getString("dtoken", null)?.takeIf { k != null && prefs.getString("dtoken_for", null) == k }
+    private fun dropToken(t: String) { if (prefs.getString("dtoken", null) == t) prefs.edit().remove("dtoken").remove("dtoken_for").apply() }
+    private val bg = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val enrolling = Mutex()
+
+    /** Стати своїм пристроєм, якщо є секрет і ще нема токена. Не вийшло — не біда: ходимо ключем, спробуємо при наступному відкритті. */
+    fun enrolLater() { bg.launch { runCatching { enrol() }.onFailure { Log.w(TAG, "device enrol", it) } } }
+
+    private suspend fun enrol(): Unit = enrolling.withLock {
+        val k = key ?: return@withLock
+        // Без секрету довести нічого не можна — лишаємось на ключі
+        val s = secret ?: return@withLock
+        if (tokenFor(k) != null) return@withLock
+        val mark = Device.hex("$k.$s")
+        if (prefs.getString("dfail", null) == mark) return@withLock
+        val t = (if (k.startsWith("test-")) "test-" else "") + "dev-" + Base64.encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) }, B64)
+        val body = JSONObject().put("pub", pub).put("th", Device.hex(t)).put("have", true)
+            .put("proof", Base64.encodeToString(Device.proof(Base64.decode(s, B64)), B64)).put("name", "Android · Звонилка")
+        try {
+            send(Request.Builder().url("${base(k)}/api/devices").post(body.toString().toRequestBody("application/json".toMediaType())), Who(k, s), false)
+            prefs.edit().putString("dtoken", t).putString("dtoken_for", k).apply()
+            Log.i(TAG, "device enrolled")
+        } catch (e: HttpError) {
+            // 403 — секрет не той, що в пари; 400 — сервер не прийняв запит: не стукати знову, доки посилання те саме
+            if (e.code == 403 || e.code == 400) prefs.edit().putString("dfail", mark).apply()
+            Log.w(TAG, "device enrol http ${e.code}")
         }
     }
 
