@@ -279,7 +279,7 @@ class MainActivity : Activity() {
             scope.launch { repeat(6) { if (call == null) { poll(); delay(1000) } }; waking = false; Push.hushRing(this@MainActivity); draw() }
         }
         // Дзвонити й відповідати без дотику може лише той, хто знає наш ключ, а не будь-яка сторінка
-        offerKey(i.getStringExtra("key") ?: return) {
+        offerKey(i.getStringExtra("key") ?: return, i.getStringExtra("tok")) {
             val what = i.getStringExtra("call") ?: return@offerKey
             goBack = true
             if (what != "answer") dial(what == "voice")
@@ -289,10 +289,11 @@ class MainActivity : Activity() {
             }
         }
     }
-    private fun offerKey(link: String, then: () -> Unit = {}) {
+    /** tok — токен, який Радовалка цього телефона зробила Звонилці (крок 5): береться лише разом із цим ключем. */
+    private fun offerKey(link: String, tok: String? = null, then: () -> Unit = {}) {
         val (k, s) = Regex("([A-Za-z0-9_-]{20,})(?:\\.([A-Za-z0-9_-]{43}))?").matchEntire(link)?.destructured ?: return
-        val save = { Api.key = k; Api.secret = s.ifEmpty { null }; last = "Подключено к Радовалке"; Push.sync(this); draw(); then() }
-        if (k == Api.key && s == Api.secret.orEmpty()) then()
+        val save = { Api.key = k; Api.secret = s.ifEmpty { null }; Api.adopt(k, tok); last = "Подключено к Радовалке"; Push.sync(this); draw(); then() }
+        if (k == Api.key && s == Api.secret.orEmpty()) { Api.adopt(k, tok); then() }
         else if (Api.key == null || k == Api.key && Api.secret == null) save()
         // Інший ключ поверх наявного — лише з дозволу: посилання могла відкрити й чужа сторінка
         else AlertDialog.Builder(this).setMessage("Подключить Звонилку к другой ссылке Радовалки?")
@@ -306,8 +307,10 @@ class MainActivity : Activity() {
         val started = i.getStringExtra("place")?.toLongOrNull() ?: return
         val until = i.getStringExtra("until")?.toLongOrNull() ?: return
         val (k, s) = Regex("([A-Za-z0-9_-]{20,})\\.([A-Za-z0-9_-]{43})").matchEntire(i.getStringExtra("key").orEmpty())?.destructured ?: return
-        if (Api.key == null) { Api.key = k; Api.secret = s; Push.sync(this) }
+        val tok = i.getStringExtra("tok")
+        if (Api.key == null) { Api.key = k; Api.secret = s; Api.adopt(k, tok); Push.sync(this) }
         val go = {
+            Api.adopt(k, tok)
             placeAsk = Intent(this, PlaceService::class.java).putExtra("key", k).putExtra("secret", s)
                 .putExtra("started", started).putExtra("until", until)
             goBack = true

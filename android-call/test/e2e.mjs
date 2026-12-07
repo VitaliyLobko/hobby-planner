@@ -23,7 +23,7 @@ const sql = new DatabaseSync(':memory:');
 const stmt = (q, a = []) => ({ bind: (...x) => stmt(q, x), first: async (c) => { const r = sql.prepare(q).get(...a); return r ? (c ? r[c] : { ...r }) : null; }, all: async () => ({ results: sql.prepare(q).all(...a) }), run: async () => ({ success: true, meta: { changes: sql.prepare(q).run(...a).changes } }), exec: () => sql.prepare(q).run(...a) });
 const env = { DB: { prepare: (q) => stmt(q), batch: async (l) => { l.forEach((s) => s.exec()); return l.map(() => ({ success: true })); } }, KEY_VIN, KEY_VONA, APP_WAIT: 25000, DEVICES: '1' }; // емулятор повільний: підтвердження чекаємо довше
 // Чим телефон стукає на сервер: своїм токеном пристрою чи ключем із посилання (успішні відповіді)
-const phoneAuth = { token: 0, key: 0, denied: 0 };
+const phoneAuth = { token: 0, key: 0, denied: 0, seen: new Set() };
 const vapid = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']);
 env.VAPID_PRIVATE = JSON.stringify(await crypto.subtle.exportKey('jwk', vapid.privateKey));
 createServer(async (req, res) => {
@@ -34,6 +34,7 @@ createServer(async (req, res) => {
   if (req.url.includes('/call') && req.method === 'POST') console.log('  api', req.url, out.status);
   if (/okhttp/i.test(req.headers['user-agent'] || '') && out.status === 403) phoneAuth.denied++;
   if (/okhttp/i.test(req.headers['user-agent'] || '') && out.ok) phoneAuth[/^Bearer (test-)?dev-/.test(req.headers.authorization || '') ? 'token' : 'key']++;
+  if (/okhttp/i.test(req.headers['user-agent'] || '') && out.ok) phoneAuth.seen.add(req.headers.authorization || '');
   res.writeHead(out.status, Object.fromEntries(out.headers));
   res.end(Buffer.from(await out.arrayBuffer()));
 }).listen(8787, '127.0.0.1');
@@ -48,7 +49,7 @@ const adb = (...a) => execFileSync('adb', a, { maxBuffer: 1e8 });
 const phone = (f) => writeFileSync(`${OUT}/${f}.png`, adb('exec-out', 'screencap', '-p'));
 const log = () => adb('logcat', '-d', '-s', 'Raduvalka:*', 'AndroidRuntime:E').toString();
 // Так само, як Радовалка: намір raduvalka-call://go з ключем і дією
-const open = (call, id = '0') => { adb('logcat', '-c'); adb('shell', 'am', 'force-stop', APP); adb('shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-c', 'android.intent.category.BROWSABLE', '-d', 'raduvalka-call://go', '-p', APP, '--es', 'key', `${KEY_VIN}.${SECRET}`, '--es', 'api', 'http://10.0.2.2:8787', ...(call ? ['--es', 'call', call, '--es', 'id', String(id)] : [])); };
+const open = (call, id = '0', extra = []) => { adb('logcat', '-c'); adb('shell', 'am', 'force-stop', APP); adb('shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-c', 'android.intent.category.BROWSABLE', '-d', 'raduvalka-call://go', '-p', APP, '--es', 'key', `${KEY_VIN}.${SECRET}`, '--es', 'api', 'http://10.0.2.2:8787', ...(call ? ['--es', 'call', call, '--es', 'id', String(id)] : []), ...extra); };
 // Видима кнопка за написом (uiautomator не дочекається спокою екрана: годинник розмови йде щосекунди)
 const tap = (text) => adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`, '--es', 'tap', text);
 const phoneSays = async (re, what, ms = 30000) => { const t = Date.now(); while (Date.now() - t < ms) { if (re.test(log())) return; await wait(500); } throw new Error(`телефон: не дочекались ${what}`); };
@@ -323,6 +324,39 @@ try {
   console.log('   вхідний:', rang, 'пристрій:', JSON.stringify(dialers().map((d) => d.state)), 'відмов 403:', phoneAuth.denied);
   assert(rang, 'звонилка без токена при LINK_ONLY не показала вхідний');
   assert(dialers().length === 1 && dialers()[0].state === 'ok', 'звонилка не стала пристроєм при LINK_ONLY');
+  adb('shell', 'input', 'keyevent', 'WAKEUP'); adb('shell', 'wm', 'dismiss-keyguard'); adb('shell', 'input', 'keyevent', 'HOME');
+
+  console.log('5г. Радовалка телефона дає Звонилці токен (крок 5): Звонилка бере його, свій запис прибирає, дзвінок доходить');
+  // Так, як зробить Радовалка: вона — пристрій vin зі своїм токеном, ним заводить окремий запис Звонилці (свій pub)
+  const b64 = (n) => Buffer.from(crypto.getRandomValues(new Uint8Array(n))).toString('base64url');
+  const somePub = () => Buffer.concat([Buffer.from([4]), Buffer.from(crypto.getRandomValues(new Uint8Array(64)))]).toString('base64url');
+  const sha = async (t) => Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t))).toString('hex');
+  const radTok = `dev-${b64(32)}`;
+  const zvTok = `dev-${b64(32)}`;
+  assert((await api('devices', KEY_VIN, 'POST', { pub: somePub(), th: await sha(radTok), have: true, proof, name: 'Android · Chrome' })).ok, 'Радовалка vin не стала пристроєм');
+  assert((await api('devices', radTok, 'POST', { pub: somePub(), th: await sha(zvTok), have: true, proof, name: 'Android · Звонилка' })).ok, 'Радовалка не завела запис Звонилці');
+  assert(dialers().length === 2, 'має бути два записи Звонилки: її власний і від Радовалки');
+  open(null, '0', ['--es', 'tok', zvTok]);
+  await phoneSays(/device token from Radovalka/, 'що Звонилка взяла токен від Радовалки', 20000);
+  await phoneSays(/old device row dropped/, 'що Звонилка прибрала свій старий запис', 20000);
+  const zvTh = await sha(zvTok);
+  console.log('   записи Звонилки:', dialers().length, 'той, що від Радовалки:', dialers()[0]?.th === zvTh);
+  assert(dialers().length === 1 && dialers()[0].th === zvTh, 'лишився не той запис Звонилки або два');
+  adb('shell', 'input', 'keyevent', 'HOME');
+  phoneAuth.denied = 0;
+  phoneAuth.seen.clear();
+  adb('shell', 'am', 'kill', APP); adb('logcat', '-c');
+  await until(`!document.querySelector('.call')`, 'кінця минулого');
+  adb('shell', 'input', 'keyevent', 'SLEEP');
+  await wait(2000);
+  await js(`document.querySelector('.chat-call.is-voice').click()`);
+  await phoneSays(/push got call/, 'push про дзвінок (5г)', 30000);
+  await phoneSays(/phase INCOMING/, 'вхідного з токеном від Радовалки', 20000);
+  await wait(1000); phone('5d-phone-ring');
+  tap('Отклонить');
+  await until(`!document.querySelector('.call') || /Не может|завершён/.test(document.querySelector('.call-status')?.textContent)`, 'відмови (5г)', 12000);
+  console.log('   телефон ходив:', [...phoneAuth.seen].map((a) => (a === `Bearer ${zvTok}` ? 'токен від Радовалки' : a.startsWith('Bearer dev-') ? 'інший токен' : 'ключ')), 'відмов', phoneAuth.denied);
+  assert(phoneAuth.seen.has(`Bearer ${zvTok}`) && phoneAuth.seen.size === 1 && phoneAuth.denied === 0, 'звонилка ходила не токеном від Радовалки');
   env.LINK_ONLY = '';
   adb('shell', 'input', 'keyevent', 'WAKEUP'); adb('shell', 'wm', 'dismiss-keyguard'); adb('shell', 'input', 'keyevent', 'HOME');
 

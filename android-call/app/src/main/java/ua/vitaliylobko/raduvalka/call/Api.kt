@@ -30,7 +30,7 @@ import javax.crypto.spec.SecretKeySpec
 fun JSONObject.str(k: String): String? = if (isNull(k)) null else optString(k)
 
 /** Сервер відповів не 2xx: за кодом вирішуємо, зупинитись (409) чи спробувати ще. */
-class HttpError(val code: Int) : IOException("HTTP $code")
+class HttpError(val code: Int, val error: String? = null) : IOException("HTTP $code${error?.let { " $it" }.orEmpty()}")
 
 /** Від чийого імені запит: зазвичай збережене підключення, а «Місце» — своє, з посилання, що його ввімкнуло. */
 class Who(val key: String?, val secret: String?)
@@ -92,37 +92,76 @@ object Api {
         return r.body!!
     }
 
-    private suspend fun send(r: Request.Builder, who: Who, token: Boolean = true): JSONObject = withContext(Dispatchers.IO) {
+    /**
+     * again — це вже повтор після реєстрації: вдруге не реєструємось. Токен більше не діє (пристрій відключили) або
+     * сервер пускає голий ключ лише до привязки (link-only, крок 4) — стати пристроєм одразу й повторити цей самий запит.
+     */
+    private suspend fun send(r: Request.Builder, who: Who, token: Boolean = true, again: Boolean = false): JSONObject = withContext(Dispatchers.IO) {
         val t = if (token) tokenFor(who.key) else null
-        client.newCall(r.header("authorization", "Bearer ${t ?: who.key}").build()).execute().use {
-            // Токен більше не діє (пристрій відключили в Радовалці) — цей самий запит ключем, а пристрій зареєструвати знову
-            if (it.code == 401 && t != null) {
-                dropToken(t)
-                enrolLater()
-                return@withContext send(r, who, false)
-            }
-            if (!it.isSuccessful) throw HttpError(it.code)
-            JSONObject(it.body!!.string()).also { o -> openAll(o, who.secret) }
+        val (code, body) = client.newCall(r.header("authorization", "Bearer ${t ?: who.key}").build()).execute().use { it.code to it.body?.string().orEmpty() }
+        val error = runCatching { JSONObject(body).str("error") }.getOrNull()
+        if (token && !again && (code == 401 && t != null || code == 403 && t == null && error == "link-only")) {
+            if (t != null) dropToken(who.key!!, t)
+            runCatching { enrol(who) }.onFailure { Log.w(TAG, "device enrol", it) }
+            return@withContext send(r, who, tokenFor(who.key) != null, true)
         }
+        // Повтор з мертвим токеном — уже ключем (без привязки сервер міг і не пустити — тоді нехай 403)
+        if (code == 401 && t != null) { dropToken(who.key!!, t); return@withContext send(r, who, false, true) }
+        if (code !in 200..299) throw HttpError(code, error)
+        JSONObject(body).also { o -> openAll(o, who.secret) }
     }
 
-    // ── Свій пристрій пари: токен замість ключа з посилання (Радовалка, крок 3)
+    // ── Свій пристрій пари: токен замість ключа з посилання (Радовалка, кроки 3–5)
     /** Відкритий ключ — один на встановлення: за ним сервер упізнає той самий запис і не плодить нових. */
     private val pub: String
         get() = prefs.getString("dpub", null) ?: Base64.encodeToString(Device.newPub(), B64).also { prefs.edit().putString("dpub", it).apply() }
-    /** Токен діє лише для ключа, з яким його реєстрували: інша пара (тестова) — свій запис і свій токен. */
-    private fun tokenFor(k: String?): String? = prefs.getString("dtoken", null)?.takeIf { k != null && prefs.getString("dtoken_for", null) == k }
-    private fun dropToken(t: String) { if (prefs.getString("dtoken", null) == t) prefs.edit().remove("dtoken").remove("dtoken_for").apply() }
+    private val DEV_TOKEN = Regex("(test-)?dev-[A-Za-z0-9_-]{43}")
+    /** Токен — окремий для кожного ключа: тестова пара на тому самому телефоні не витісняє справжню. */
+    private fun slot(k: String) = "dtok_" + Device.hex(k).take(16)
+    private fun tokenFor(k: String?): String? {
+        if (k == null) return null
+        // 0.1.26 тримала один токен на все — ним і ходимо, доки не буде нового
+        return prefs.getString(slot(k), null) ?: prefs.getString("dtoken", null)?.takeIf { prefs.getString("dtoken_for", null) == k }
+    }
+    private fun putToken(k: String, t: String) {
+        prefs.edit().putString(slot(k), t).remove("dfail").apply()
+        if (prefs.getString("dtoken_for", null) == k) prefs.edit().remove("dtoken").remove("dtoken_for").apply()
+    }
+    private fun dropToken(k: String, t: String) {
+        if (prefs.getString(slot(k), null) == t) prefs.edit().remove(slot(k)).apply()
+        if (prefs.getString("dtoken", null) == t) prefs.edit().remove("dtoken").remove("dtoken_for").apply()
+    }
     private val bg = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val enrolling = Mutex()
 
-    /** Стати своїм пристроєм, якщо є секрет і ще нема токена. Не вийшло — не біда: ходимо ключем, спробуємо при наступному відкритті. */
-    fun enrolLater() { bg.launch { runCatching { enrol() }.onFailure { Log.w(TAG, "device enrol", it) } } }
+    /**
+     * Токен, який Радовалка цього телефона зробила Звонилці своїм токеном (крок 5, intent S.tok). Береться лише для
+     * того ключа, з яким прийшов, і того самого сервера (test-). Свій старий запис (сама реєструвалась) — прибрати.
+     */
+    fun adopt(k: String, t: String?) {
+        if (t == null || !DEV_TOKEN.matches(t) || k.startsWith("test-") != t.startsWith("test-")) return
+        val old = tokenFor(k)
+        if (old == t) return
+        putToken(k, t)
+        Log.i(TAG, "device token from Radovalka")
+        if (old != null) bg.launch {
+            runCatching {
+                val me = client.newCall(Request.Builder().url("${base(k)}/api/devices").header("authorization", "Bearer $old").build()).execute()
+                    .use { r -> if (r.isSuccessful) JSONObject(r.body!!.string()).optJSONArray("devices") else null }
+                    ?.let { l -> (0 until l.length()).map { l.getJSONObject(it) }.firstOrNull { it.optBoolean("me") }?.str("id") } ?: return@runCatching
+                client.newCall(Request.Builder().url("${base(k)}/api/devices/$me").delete().header("authorization", "Bearer $old").build()).execute().close()
+                Log.i(TAG, "old device row dropped")
+            }.onFailure { Log.w(TAG, "old device row", it) }
+        }
+    }
 
-    private suspend fun enrol(): Unit = enrolling.withLock {
-        val k = key ?: return@withLock
+    /** Стати своїм пристроєм, якщо є секрет і ще нема токена. Не вийшло — не біда: ходимо ключем, спробуємо при наступному відкритті. */
+    fun enrolLater() { bg.launch { runCatching { enrol(me) }.onFailure { Log.w(TAG, "device enrol", it) } } }
+
+    private suspend fun enrol(who: Who): Unit = enrolling.withLock {
+        val k = who.key ?: return@withLock
         // Без секрету довести нічого не можна — лишаємось на ключі
-        val s = secret ?: return@withLock
+        val s = who.secret ?: return@withLock
         if (tokenFor(k) != null) return@withLock
         val mark = Device.hex("$k.$s")
         if (prefs.getString("dfail", null) == mark) return@withLock
@@ -131,11 +170,12 @@ object Api {
             .put("proof", Base64.encodeToString(Device.proof(Base64.decode(s, B64)), B64)).put("name", "Android · Звонилка")
         try {
             send(Request.Builder().url("${base(k)}/api/devices").post(body.toString().toRequestBody("application/json".toMediaType())), Who(k, s), false)
-            prefs.edit().putString("dtoken", t).putString("dtoken_for", k).apply()
+            putToken(k, t)
             Log.i(TAG, "device enrolled")
         } catch (e: HttpError) {
-            // 403 — секрет не той, що в пари; 400 — сервер не прийняв запит: не стукати знову, доки посилання те саме
-            if (e.code == 403 || e.code == 400) prefs.edit().putString("dfail", mark).apply()
+            // Лише «секрет не той, що в пари» — не стукати знову, доки посилання те саме. Інше (сервер кроку 5 пускає
+            // самому лише смайлами, мережа, вимкнений маршрут) — спробуємо пізніше: токен може дати Радовалка
+            if (e.code == 403 && e.error == "proof") prefs.edit().putString("dfail", mark).apply()
             Log.w(TAG, "device enrol http ${e.code}")
         }
     }
