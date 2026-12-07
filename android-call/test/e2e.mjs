@@ -23,7 +23,7 @@ const sql = new DatabaseSync(':memory:');
 const stmt = (q, a = []) => ({ bind: (...x) => stmt(q, x), first: async (c) => { const r = sql.prepare(q).get(...a); return r ? (c ? r[c] : { ...r }) : null; }, all: async () => ({ results: sql.prepare(q).all(...a) }), run: async () => ({ success: true, meta: { changes: sql.prepare(q).run(...a).changes } }), exec: () => sql.prepare(q).run(...a) });
 const env = { DB: { prepare: (q) => stmt(q), batch: async (l) => { l.forEach((s) => s.exec()); return l.map(() => ({ success: true })); } }, KEY_VIN, KEY_VONA, APP_WAIT: 25000, DEVICES: '1' }; // емулятор повільний: підтвердження чекаємо довше
 // Чим телефон стукає на сервер: своїм токеном пристрою чи ключем із посилання (успішні відповіді)
-const phoneAuth = { token: 0, key: 0 };
+const phoneAuth = { token: 0, key: 0, denied: 0 };
 const vapid = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']);
 env.VAPID_PRIVATE = JSON.stringify(await crypto.subtle.exportKey('jwk', vapid.privateKey));
 createServer(async (req, res) => {
@@ -32,6 +32,7 @@ createServer(async (req, res) => {
   for await (const c of req) chunks.push(c);
   const out = await worker.fetch(new Request(`http://127.0.0.1:8787${req.url}`, { method: req.method, headers: req.headers, body: chunks.length ? Buffer.concat(chunks) : undefined }), env, { waitUntil: (p) => p?.catch?.((e) => console.error('waitUntil', e.message)) });
   if (req.url.includes('/call') && req.method === 'POST') console.log('  api', req.url, out.status);
+  if (/okhttp/i.test(req.headers['user-agent'] || '') && out.status === 403) phoneAuth.denied++;
   if (/okhttp/i.test(req.headers['user-agent'] || '') && out.ok) phoneAuth[/^Bearer (test-)?dev-/.test(req.headers.authorization || '') ? 'token' : 'key']++;
   res.writeHead(out.status, Object.fromEntries(out.headers));
   res.end(Buffer.from(await out.arrayBuffer()));
@@ -78,7 +79,7 @@ try {
   await cmd('Page.navigate', { url: 'http://127.0.0.1:8102/' });
   await wait(1500);
   const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Kyiv' }).format(new Date());
-  await js(`localStorage.setItem('radovalka:key', '${KEY_VONA}'); localStorage.setItem('radovalka:secret', '${SECRET}'); localStorage.setItem('radovalka:call-debug', '1'); localStorage.setItem('radovalka:welcomed', '1'); localStorage.setItem('radovalka:cookie:vona', '${day}'); localStorage.setItem('radovalka:toured', '1'); localStorage.setItem('radovalka:push-ask', String(Date.now())); localStorage.setItem('radovalka:place', '1'); localStorage.setItem('radovalka:secrets', JSON.stringify({ n: 999, day: '' })); localStorage.setItem('radovalka:mood-tip', '1')`);
+  await js(`localStorage.setItem('radovalka:key', '${KEY_VONA}'); localStorage.setItem('radovalka:secret', '${SECRET}'); localStorage.setItem('radovalka:call-debug', '1'); localStorage.setItem('radovalka:welcomed', '1'); localStorage.setItem('radovalka:cookie:vona', '${day}'); localStorage.setItem('radovalka:toured', '1'); localStorage.setItem('radovalka:push-ask', String(Date.now())); localStorage.setItem('radovalka:place', '1'); localStorage.setItem('radovalka:secrets', JSON.stringify({ n: 999, day: '' })); localStorage.setItem('radovalka:mood-tip', '1'); localStorage.setItem('radovalka:devices', '1')`);
   await cmd('Page.navigate', { url: 'http://127.0.0.1:8102/' });
   await wait(5000);
   await js(`document.querySelectorAll('.welcome, .update-pill, .tour, .cookie-layer, .push-ask').forEach((e) => e.remove())`);
@@ -86,7 +87,9 @@ try {
   const raw = await crypto.subtle.importKey('raw', Buffer.from(SECRET, 'base64url'), 'HKDF', false, ['deriveBits']);
   const proof = Buffer.from(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: new TextEncoder().encode('radovalka-verify-v1') }, raw, 256)).toString('base64url');
   const ph = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(proof))).toString('hex');
-  sql.prepare('INSERT INTO docs (k, v, updated) VALUES (?, ?, ?)').run('seal-verify', JSON.stringify({ h: ph, at: 1 }), 1);
+  // Радовалка в Chrome (теж пристрій) могла закріпити його раніше — тоді звіряємо, що той самий
+  sql.prepare('INSERT OR IGNORE INTO docs (k, v, updated) VALUES (?, ?, ?)').run('seal-verify', JSON.stringify({ h: ph, at: 1 }), 1);
+  assert.equal(JSON.parse(sql.prepare("SELECT v FROM docs WHERE k = 'seal-verify'").get().v).h, ph, 'Радовалка в Chrome порахувала доказ інакше');
   const dialers = () => sql.prepare("SELECT * FROM devices WHERE side = 'vin' AND name = 'Android · Звонилка'").all();
 
   console.log('1. Звонилка дзвонить з відео, Радовалка відповідає');
@@ -267,6 +270,28 @@ try {
   await wait(1500);
   assert(!/Делюсь местом до/.test(adb('shell', 'dumpsys', 'notification', '--noredact').toString()), 'сповіщення лишилось після зупинки з Радовалки');
   assert(!/FATAL EXCEPTION/.test(log()), 'застосунок упав');
+  adb('shell', 'input', 'keyevent', 'HOME');
+
+  console.log('5б. Ключ із посилання — лише привязка: Радовалка й звонилка ходять токенами, дзвінок доходить');
+  env.LINK_ONLY = '1';
+  const keyBefore = phoneAuth.key;
+  phoneAuth.denied = 0;
+  await cmd('Page.reload');
+  await wait(6000);
+  await js(`document.querySelectorAll('.welcome, .update-pill, .tour, .cookie-layer, .push-ask').forEach((e) => e.remove())`);
+  await until(`!document.body.classList.contains('is-booting') && !!document.querySelector('.chat-call.is-voice')`, 'старту Радовалки токеном', 20000);
+  assert(sql.prepare('SELECT COUNT(*) n FROM devices WHERE side = ?').get('vona').n >= 1, 'Радовалка в Chrome не пристрій');
+  adb('shell', 'am', 'kill', APP); adb('logcat', '-c');
+  await until(`!document.querySelector('.call')`, 'кінця минулого');
+  await js(`document.querySelector('.chat-call.is-voice').click()`);
+  await phoneSays(/push got call/, 'push про дзвінок при LINK_ONLY', 30000);
+  await phoneSays(/phase INCOMING/, 'вхідного при LINK_ONLY', 20000);
+  await wait(1000); phone('5b-phone-ring');
+  tap('Отклонить');
+  await until(`!document.querySelector('.call') || /Не может|завершён/.test(document.querySelector('.call-status')?.textContent)`, 'відмови при LINK_ONLY', 12000);
+  console.log('   телефон: відмов', phoneAuth.denied, 'ключем', phoneAuth.key - keyBefore);
+  assert(phoneAuth.denied === 0 && phoneAuth.key === keyBefore, 'звонилка при LINK_ONLY ходила ключем або отримала 403');
+  env.LINK_ONLY = '';
   adb('shell', 'input', 'keyevent', 'HOME');
 
   console.log('6. Звонилка оновлює себе без запитань');
