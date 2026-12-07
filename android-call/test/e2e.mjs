@@ -281,8 +281,11 @@ try {
   await js(`document.querySelectorAll('.welcome, .update-pill, .tour, .cookie-layer, .push-ask').forEach((e) => e.remove())`);
   await until(`!document.body.classList.contains('is-booting') && !!document.querySelector('.chat-call.is-voice')`, 'старту Радовалки токеном', 20000);
   assert(sql.prepare('SELECT COUNT(*) n FROM devices WHERE side = ?').get('vona').n >= 1, 'Радовалка в Chrome не пристрій');
+  // Як у сценарії 4: екран погашено — вхідний на весь екран (з увімкненим він лише спливає зверху)
   adb('shell', 'am', 'kill', APP); adb('logcat', '-c');
   await until(`!document.querySelector('.call')`, 'кінця минулого');
+  adb('shell', 'input', 'keyevent', 'SLEEP');
+  await wait(2000);
   await js(`document.querySelector('.chat-call.is-voice').click()`);
   await phoneSays(/push got call/, 'push про дзвінок при LINK_ONLY', 30000);
   await phoneSays(/phase INCOMING/, 'вхідного при LINK_ONLY', 20000);
@@ -292,7 +295,7 @@ try {
   console.log('   телефон: відмов', phoneAuth.denied, 'ключем', phoneAuth.key - keyBefore);
   assert(phoneAuth.denied === 0 && phoneAuth.key === keyBefore, 'звонилка при LINK_ONLY ходила ключем або отримала 403');
   env.LINK_ONLY = '';
-  adb('shell', 'input', 'keyevent', 'HOME');
+  adb('shell', 'input', 'keyevent', 'WAKEUP'); adb('shell', 'wm', 'dismiss-keyguard'); adb('shell', 'input', 'keyevent', 'HOME');
 
   console.log('6. Звонилка оновлює себе без запитань');
   adb('shell', 'cmd', 'statusbar', 'collapse'); await wait(1000);
