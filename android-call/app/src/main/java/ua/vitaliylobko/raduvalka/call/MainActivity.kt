@@ -57,6 +57,8 @@ class MainActivity : Activity() {
     private lateinit var avatar: View
     private lateinit var title: TextView
     private lateinit var status: TextView
+    private lateinit var quality: TextView
+    private lateinit var qualityBox: View
     private lateinit var idle: View
     private lateinit var talk: View
     private lateinit var ring: View
@@ -161,12 +163,40 @@ class MainActivity : Activity() {
             .apply { duration = 1600; repeatCount = ValueAnimator.INFINITE }
         title = label(46f).apply { typeface = Typeface.createFromAsset(assets, "hand.ttf") }
         status = label(16f)
+        // Якість у відеорозмові — значок поруч із часом: HD — до 720p, ЭКО — до 480p в обидва боки.
+        // Сам значок малий, тапати можна з запасом довкола
+        quality = label(12f).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            minWidth = dp(26)
+            setPadding(dp(8), 0, dp(8), 0)
+            setShadowLayer(0f, 0f, 0f, 0)
+        }
+        qualityBox = FrameLayout(this).apply {
+            setPadding(dp(6), dp(9), dp(9), dp(9))
+            addView(quality, FrameLayout.LayoutParams(WRAP_CONTENT, dp(26)))
+            setOnClickListener {
+                touch()
+                val c = call ?: return@setOnClickListener
+                c.toggleEco()
+                val text = when {
+                    c.eco -> "Экономно: до 480p, меньше трафика"
+                    c.peerEco -> "Экономно — включил" + (if (Api.partner == "vin") "" else "а") + (if (Api.partner == "vin") " он" else " она")
+                    else -> "Авто: до 720p"
+                }
+                Toast.makeText(this@MainActivity, text, Toast.LENGTH_SHORT).show()
+            }
+        }
         info = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             addView(avatar, LinearLayout.LayoutParams(dp(230), dp(230)))
             addView(title, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-            addView(status, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(status, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+                addView(qualityBox, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         }
 
         starters = row(round(R.drawable.phone, "Позвонить", GREEN, 76) { dial(true) }, round(R.drawable.ic_cam, "Видеозвонок", GREEN, 76) { dial(false) })
@@ -415,6 +445,14 @@ class MainActivity : Activity() {
         val waiting = c != null && p != Phase.LIVE
         if (waiting != pulse.isStarted) { if (waiting) pulse.start() else pulse.end() }
         val seeing = c != null && (c.camOn || c.remoteCam)
+        qualityBox.visibility = vis(p == Phase.LIVE && seeing)
+        val eco = c != null && (c.eco || c.peerEco)
+        if (quality.text.isEmpty() || quality.isSelected != eco) {
+            quality.isSelected = eco
+            quality.text = if (eco) "ЭКО" else "HD"
+            quality.contentDescription = if (eco) "Качество: экономно" else "Качество: авто"
+            quality.background = shape(if (eco) 0xBF468C5A.toInt() else 0x8C24122B.toInt(), dp(13).toFloat())
+        }
         if (c != null) {
             mic.set(if (c.micOn) R.drawable.ic_mic else R.drawable.ic_mic_off, "Микрофон", if (c.micOn) PLAIN else OFF)
             loud.set(R.drawable.ic_loud, "Громко", if (c.loud) CREAM else PLAIN)

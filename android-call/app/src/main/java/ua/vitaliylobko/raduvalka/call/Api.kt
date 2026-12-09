@@ -51,6 +51,9 @@ object Api {
     var secret: String?
         get() = prefs.getString("secret", null)
         set(v) { prefs.edit().putString("secret", v).apply() }
+    /** «Экономно» у відеорозмові — окремо для мобільного інтернету (там за замовчуванням так) і для Wi-Fi. */
+    fun eco(cell: Boolean) = prefs.getBoolean(if (cell) "eco_cell" else "eco_wifi", cell)
+    fun eco(cell: Boolean, on: Boolean) { prefs.edit().putBoolean(if (cell) "eco_cell" else "eco_wifi", on).apply() }
     /** Хто на тому кінці: vin / vona — дізнаємось із першого дзвінка. */
     var partner: String?
         get() = prefs.getString("partner", null)

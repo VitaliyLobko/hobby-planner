@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.SystemClock
@@ -83,6 +85,12 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     var micOn = true; private set
     var camOn = false; private set
     var front = true; private set
+    // «Экономно»: стеля 480p і швидкості — і в мене, і (проханням через канал) у другого; нижче стелі WebRTC регулює сам.
+    // Вибір пам'ятається окремо для мобільного інтернету й Wi-Fi
+    private val cell = onCellular(app)
+    var eco = Api.eco(cell); private set
+    var peerEco = false; private set
+    private val low get() = eco || peerEco
     var loud = !voice; private set
     /** Другого не чути зовсім: бічною кнопкою нижче мінімуму, який дає Android. */
     @Volatile var hushed = false; private set
@@ -334,23 +342,45 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         dc = d
         d.registerObserver(object : DataChannel.Observer {
             override fun onBufferedAmountChange(l: Long) {}
-            override fun onStateChange() { scope.launch { tellCam() } }
+            override fun onStateChange() { scope.launch { tellCam(); tellEco(); quality() } }
             override fun onMessage(b: DataChannel.Buffer) {
                 val a = ByteArray(b.data.remaining()).also { b.data.get(it) }
                 val m = runCatching { JSONObject(String(a)) }.getOrNull() ?: return
                 scope.launch {
                     if (m.has("bye")) finish(null, "Звонок завершён")
                     else if (m.has("cam")) { remoteCam = m.optBoolean("cam"); onChange?.invoke() }
+                    if (m.has("eco")) { peerEco = m.optBoolean("eco"); quality(); onChange?.invoke() }
                 }
             }
         })
         tellCam()
+        tellEco()
     }
     private fun tell(m: JSONObject) {
         if (phase == Phase.ENDED) return
         runCatching { dc?.takeIf { it.state() == DataChannel.State.OPEN }?.send(DataChannel.Buffer(ByteBuffer.wrap(m.toString().toByteArray()), false)) }
     }
     private fun tellCam() = tell(JSONObject().put("cam", camOn).apply { if (video == null) put("none", true) })
+    private fun tellEco() = tell(JSONObject().put("eco", eco))
+
+    fun toggleEco() {
+        eco = !eco
+        Api.eco(cell, eco)
+        tellEco()
+        quality()
+        onChange?.invoke()
+    }
+    private fun capture() = if (low) Triple(ECO_W, ECO_H, ECO_FPS) else Triple(W, H, FPS)
+    /** Стеля якості для мого відео: розмір кадру з камери й найбільша швидкість відправки. */
+    private fun quality() {
+        if (camOn) capture().let { (w, h, fps) -> runCatching { capturer?.changeCaptureFormat(w, h, fps) } }
+        val s = pc?.transceivers?.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }?.sender ?: return
+        runCatching {
+            val p = s.parameters
+            p.encodings.forEach { it.maxBitrateBps = if (low) ECO_BPS else null }
+            s.setParameters(p)
+        }
+    }
 
     // ── Камера, мікрофон, динамік
     private fun startCam(): Boolean {
@@ -364,7 +394,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         val src = f.createVideoSource(false)
         trash += { src.dispose() }
         cap.initialize(h, app, src.capturerObserver)
-        cap.startCapture(W, H, FPS)
+        capture().let { (w, h, fps) -> cap.startCapture(w, h, fps) }
         capturer = cap
         helper = h
         video = f.createVideoTrack("v", src).also { it.addSink(self) }
@@ -376,11 +406,12 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         if (v == null) {
             if (!startCam()) return
             pc?.transceivers?.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }?.sender?.setTrack(video, false)
+            quality()
         } else {
             camOn = !camOn
             v.setEnabled(camOn)
             // Вимкнена камера не працює взагалі, а не знімає «в нікуди»
-            if (camOn) capturer?.startCapture(W, H, FPS) else capturer?.stopCapture()
+            if (camOn) capture().let { (w, h, fps) -> capturer?.startCapture(w, h, fps) } else capturer?.stopCapture()
         }
         tellCam()
         onChange?.invoke()
@@ -443,3 +474,15 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
 private const val W = 1280
 private const val H = 720
 private const val FPS = 24
+// «Экономно»: 480p, 20 кадрів, до 500 кбіт/с — разом зі звуком ≈ 4 МБ на хвилину
+private const val ECO_W = 640
+private const val ECO_H = 480
+private const val ECO_FPS = 20
+private const val ECO_BPS = 500_000
+
+/** Мобільний інтернет без Wi-Fi — тоді «Экономно» з першої секунди. */
+private fun onCellular(ctx: Context): Boolean = runCatching {
+    val cm = ctx.getSystemService(ConnectivityManager::class.java)
+    val nc = cm.getNetworkCapabilities(cm.activeNetwork) ?: return@runCatching false
+    nc.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) && !nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+}.getOrDefault(false)
