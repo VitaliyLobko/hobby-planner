@@ -93,6 +93,7 @@ class MainActivity : Activity() {
     private lateinit var placeStop: View
     private var placeAsk: Intent? = null // «Место» з Радовалки чекає дозволу на місце
     private var placeSeen = 0L
+    private var stormy = false // у другого гроза «⛈️ Злюсь»: дзвінок не пройде
 
     private fun dp(x: Int) = (x * resources.displayMetrics.density).toInt()
     private fun vis(b: Boolean) = if (b) View.VISIBLE else View.GONE
@@ -370,7 +371,11 @@ class MainActivity : Activity() {
     }
 
     private suspend fun poll() {
-        val c = runCatching { Api.get("call").optJSONObject("call") }.getOrNull() ?: return
+        val r = runCatching { Api.get("call") }.getOrNull() ?: return
+        val was = stormy
+        stormy = r.optLong("storm") > 0
+        if (stormy != was) { if (!stormy && last == STORM) last = ""; draw() }
+        val c = r.optJSONObject("call") ?: return
         // offer сервер дає лише тому, кому дзвонять
         if (call != null || c.optString("state") != "ring" || c.str("offer") == null || c.optLong("id") == seenId) return
         seenId = c.optLong("id")
@@ -386,7 +391,11 @@ class MainActivity : Activity() {
         draw()
         return false
     }
-    private fun dial(voice: Boolean) { if (call == null && Api.key != null && allowed()) begin(CallSession(this, voice, null)) }
+    private fun dial(voice: Boolean) {
+        // Гроза — не дзвонимо зовсім; якщо прапорець застарів, сервер однаково відповість грозою
+        if (stormy && call == null) { last = STORM; Toast.makeText(this, STORM, Toast.LENGTH_SHORT).show(); draw(); return }
+        if (call == null && Api.key != null && allowed()) begin(CallSession(this, voice, null))
+    }
     private fun answer() { if (allowed()) call?.answer() }
     private fun begin(c: CallSession) { touch(); Push.hushRing(this); bind(c); c.start(); draw() }
     private fun canSwap() = call?.let { it.phase == Phase.LIVE && it.remoteCam && it.camOn } == true
@@ -412,6 +421,7 @@ class MainActivity : Activity() {
         title.text = when (Api.partner) { "vin" -> "Он"; "vona" -> "Она"; else -> if (c == null) "Звонилка" else "Радовалка" }
         status.text = when {
             c == null && PlaceService.running != 0L -> "Делюсь местом до ${PlaceService.hhmm(PlaceService.until)}"
+            c == null && key && stormy -> STORM
             c == null && !key -> last.ifEmpty { "Нажми на звонок в Радовалке или вставь свою ссылку" }
             c == null -> last.ifEmpty { if (Api.push != null) "Звонки придут, даже если её закрыть" else "Пока открыта, принимает звонки" }
             p == Phase.LIVE && c.status.isEmpty() -> ((SystemClock.elapsedRealtime() - c.liveAt) / 1000)
@@ -424,6 +434,7 @@ class MainActivity : Activity() {
         if (rest != calm) { calm = rest; TransitionManager.beginDelayedTransition(ui, Fade()) }
         idle.visibility = vis(c == null)
         starters.visibility = vis(key)
+        starters.alpha = if (stormy) 0.4f else 1f
         connect.visibility = vis(!key)
         placeStop.visibility = vis(c == null && PlaceService.running != 0L)
         ring.visibility = vis(p == Phase.INCOMING)
@@ -506,6 +517,7 @@ class MainActivity : Activity() {
     companion object {
         var shown = false
         private const val PLAIN_VOICE = "plain"
+        private const val STORM = "⛈️ Идёт гроза"
         private const val PLACE = 2 // запит дозволу на місце
     }
 
