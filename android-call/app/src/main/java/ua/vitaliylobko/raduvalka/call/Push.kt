@@ -36,6 +36,9 @@ import java.util.TimeZone
 
 const val TAG = "Raduvalka"
 private const val PINK = 0xFFB24D86.toInt()
+// Звичайні сповіщення — однією групою «Радовалка» в шторці; шапка групи — під своїм тегом
+private const val GROUP = "radovalka"
+private const val SUMMARY = "radovalka-group"
 internal val work = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 internal val Context.notes get() = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
@@ -94,6 +97,9 @@ class Push : PushService() {
         val read = (0 until ids.length()).map { ids.optString(it) }.toSet()
         val mine = notes.activeNotifications.filter { it.notification.extras.getString("n") in read }
         mine.forEach { notes.cancel(it.tag, it.id) }
+        // Прочитали все з групи — шапка без жодного рядка не лишається
+        val gone = mine.map { it.tag }.toSet()
+        if (notes.activeNotifications.none { it.notification.group == GROUP && it.tag != SUMMARY && it.tag !in gone }) notes.cancel(SUMMARY, 0)
         Log.i(TAG, "push clear ${mine.size}")
     }
 
@@ -114,7 +120,26 @@ class Push : PushService() {
         val title = n.optJSONArray("actions")?.optJSONObject(0)?.str("title")
         if (ok != null && title != null) b.addAction(button(title, "ok", ok))
         b.extras.putString("n", n.str("n"))
+        // Срочне, «Звоночек», SOS, «Как ты?» і місце — окремо, щоб не загубились у групі
+        val alone = n.optBoolean("urgent") || n.optBoolean("buzz") || Regex("^(sos|safe|checkin|place|ask|test)").containsMatchIn(tag)
+        if (!alone) b.setGroup(GROUP)
         notes.notify(tag, 0, b.build())
+        if (!alone) summary(tag, n.str("title") ?: "Радовалка")
+    }
+
+    /** Шапка групи: сама не звучить (звучать рядки), розгортається списком заголовків. Щойно показане ще може не бути в activeNotifications — додаємо його самі. */
+    private fun summary(tag: String, title: String) {
+        val rest = notes.activeNotifications.filter { it.notification.group == GROUP && it.tag != SUMMARY && it.tag != tag }.sortedByDescending { it.postTime }
+        val lines = listOf<CharSequence>(title) + rest.mapNotNull { it.notification.extras.getCharSequence(Notification.EXTRA_TITLE) }
+        val style = Notification.InboxStyle()
+        lines.take(6).forEach { style.addLine(it) }
+        if (lines.size > 6) style.setSummaryText("ещё ${lines.size - 6}")
+        // Android 8+: шапка в каналі листів (щоб група лишалась серед звучних), але сама мовчить; на 7 — у тихому
+        val b = builder(this, if (Build.VERSION.SDK_INT >= 26) "letters" else "quiet").setSmallIcon(R.drawable.ic_note)
+            .setContentTitle("Радовалка").setContentText(lines.first()).setStyle(style).setNumber(lines.size)
+            .setGroup(GROUP).setGroupSummary(true).setAutoCancel(true).setContentIntent(open("letter"))
+        if (Build.VERSION.SDK_INT >= 26) b.setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
+        notes.notify(SUMMARY, 0, b.build())
     }
 
     private fun ring(n: JSONObject) {

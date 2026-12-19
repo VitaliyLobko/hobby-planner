@@ -183,10 +183,15 @@ try {
   adb('logcat', '-c');
   await at('letters', KEY_VONA, { kind: 'now', text: 'перевірка' });
   await phoneSays(/push got letter/, 'сповіщення про лист', 60000);
+  await wait(1000);
+  assert(/tag=radovalka-group/.test(adb('shell', 'dumpsys', 'notification').toString()), 'лист не в групі «Радовалка»');
   for (let i = 0; i < 20 && sql.prepare("SELECT by FROM notes WHERE tag = 'letter'").get()?.by !== 'app'; i++) await wait(500);
   assert.equal(sql.prepare("SELECT by FROM notes WHERE tag = 'letter'").get()?.by, 'app', 'звонилка не підтвердила сповіщення');
   await at('push-seen', KEY_VIN, {});
   await phoneSays(/push clear 1/, 'прибирання сповіщення', 60000);
+  // Лист ліг у групу «Радовалка»; прочитали єдиний рядок — шапка групи теж зникла
+  await wait(1000);
+  assert(!/tag=radovalka-group/.test(adb('shell', 'dumpsys', 'notification').toString()), 'шапка групи лишилась без рядків');
   adb('shell', 'am', 'kill', APP);
   await until(`!document.querySelector('.call')`, 'кінця минулого');
   adb('shell', 'input', 'keyevent', 'SLEEP');
