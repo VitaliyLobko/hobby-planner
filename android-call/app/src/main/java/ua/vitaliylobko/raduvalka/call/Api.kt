@@ -54,6 +54,12 @@ object Api {
     /** «Экономно» у відеорозмові — окремо для мобільного інтернету (там за замовчуванням так) і для Wi-Fi. */
     fun eco(cell: Boolean) = prefs.getBoolean(if (cell) "eco_cell" else "eco_wifi", cell)
     fun eco(cell: Boolean, on: Boolean) { prefs.edit().putBoolean(if (cell) "eco_cell" else "eco_wifi", on).apply() }
+    /** Гучність розмови з минулого разу — своя для динаміка й для вуха; -1 — ще не міняли. */
+    fun volume(r: Route) = prefs.getInt("volume_${r.name}", -1)
+    fun volume(r: Route, v: Int) { prefs.edit().putInt("volume_${r.name}", v).apply() }
+    /** На скільки ступенів тихіше за найменшу гучність Android (Sound.SOFT). */
+    fun soft(r: Route) = prefs.getInt("soft_${r.name}", 0)
+    fun soft(r: Route, v: Int) { prefs.edit().putInt("soft_${r.name}", v).apply() }
     /** Хто на тому кінці: vin / vona — дізнаємось із першого дзвінка. */
     var partner: String?
         get() = prefs.getString("partner", null)

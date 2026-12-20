@@ -12,12 +12,16 @@ import android.view.ViewOutlineProvider
 import android.widget.ImageView
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.content.res.Configuration
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.Icon
 import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
@@ -29,6 +33,7 @@ import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.util.Log
+import android.util.Rational
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -70,6 +75,11 @@ class MainActivity : Activity() {
     private lateinit var voice: RoundButton
     private lateinit var voices: LinearLayout
     private var voicesOpen = false
+    private lateinit var routes: LinearLayout
+    private var routesOpen = false
+    private lateinit var pipFace: View
+    private var pip = false // мінівіконце поверх інших застосунків
+    private var pipKey = ""
     private lateinit var pulse: ObjectAnimator
     private var touched = 0L // останній дотик: у відеорозмові кнопки за 6 с ховаються
     private var calm = false
@@ -97,7 +107,7 @@ class MainActivity : Activity() {
 
     private fun dp(x: Int) = (x * resources.displayMetrics.density).toInt()
     private fun vis(b: Boolean) = if (b) View.VISIBLE else View.GONE
-    private fun toggle() { voicesOpen = false; touched = if (calm) SystemClock.elapsedRealtime() else 0L; draw() }
+    private fun toggle() { voicesOpen = false; routesOpen = false; touched = if (calm) SystemClock.elapsedRealtime() else 0L; draw() }
     private fun touch() { touched = SystemClock.elapsedRealtime() }
 
     private fun round(icon: Int, text: String, bg: Int = PLAIN, size: Int = 58, onClick: () -> Unit) =
@@ -117,6 +127,27 @@ class MainActivity : Activity() {
         gravity = Gravity.CENTER_HORIZONTAL
         rows.forEach { addView(it, LinearLayout.LayoutParams(if (it is LinearLayout) MATCH_PARENT else WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(18) }) }
         setPadding(dp(10), 0, dp(10), dp(26))
+    }
+    private fun menu() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(6), dp(6), dp(6), dp(6))
+        background = GradientDrawable().apply { setColor(0xE624122B.toInt()); cornerRadius = dp(22).toFloat() }
+    }
+    private fun LinearLayout.item(what: Any, icon: Int, text: String, onClick: () -> Unit) = addView(LinearLayout(context).apply {
+        tag = what
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = dp(48)
+        setPadding(dp(10), 0, dp(20), 0)
+        background = shape(Color.TRANSPARENT, dp(18).toFloat())
+        addView(ImageView(context).apply { setImageResource(icon) }, LinearLayout.LayoutParams(dp(32), dp(32)))
+        addView(label(15f).apply { this.text = text }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(12) })
+        setOnClickListener { touch(); onClick(); draw() }
+    }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    private fun LinearLayout.mark(chosen: Any) {
+        for (i in 0 until childCount) getChildAt(i).run {
+            val on = tag == chosen
+            if (isSelected != on) { isSelected = on; background = shape(if (on) 0x40FFF4FA else Color.TRANSPARENT, dp(18).toFloat()) }
+        }
     }
     private val oval = object : ViewOutlineProvider() {
         override fun getOutline(v: View, o: Outline) = o.setOval(0, 0, v.width, v.height)
@@ -206,30 +237,23 @@ class MainActivity : Activity() {
         idle = column(starters, connect, placeStop)
 
         mic = round(R.drawable.ic_mic, "Микрофон") { call?.toggleMic() }
-        loud = round(R.drawable.ic_loud, "Громко") { call?.toggleLoud() }
+        loud = round(R.drawable.ic_loud, "Громко") {
+            val c = call ?: return@round
+            if (heads(c)) { voicesOpen = false; routesOpen = !routesOpen; draw() } else c.sound.speaker(c.route != Route.SPEAKER)
+        }
         cam = round(R.drawable.ic_cam, "Камера") { call?.toggleCam() }
-        voice = round(R.drawable.ic_voice, "Голос") { voicesOpen = !voicesOpen; draw() }
+        voice = round(R.drawable.ic_voice, "Голос") { routesOpen = false; voicesOpen = !voicesOpen; draw() }
         // Смішні голоси — списком над кнопкою «Голос», а не рядком іконок
-        voices = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            background = GradientDrawable().apply { setColor(0xE624122B.toInt()); cornerRadius = dp(22).toFloat() }
+        voices = menu().apply {
             (listOf<Voice?>(null) + Voice.entries).forEach { v ->
-                addView(LinearLayout(context).apply {
-                    tag = v ?: PLAIN_VOICE
-                    gravity = Gravity.CENTER_VERTICAL
-                    minimumHeight = dp(48)
-                    setPadding(dp(10), 0, dp(20), 0)
-                    background = shape(Color.TRANSPARENT, dp(18).toFloat())
-                    addView(ImageView(context).apply { setImageResource(v?.icon ?: R.drawable.ic_mic) }, LinearLayout.LayoutParams(dp(32), dp(32)))
-                    addView(label(15f).apply { text = v?.title ?: "Обычный" }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(12) })
-                    setOnClickListener { touch(); voicesOpen = false; call?.speakAs(v) }
-                }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                item(v ?: PLAIN_VOICE, v?.icon ?: R.drawable.ic_mic, v?.title ?: "Обычный") { voicesOpen = false; call?.speakAs(v) }
             }
         }
-        talk = column(voices, row(mic, loud, voice, cam, round(R.drawable.ic_hang, "Завершить", RED) { call?.hangup() }))
+        // Куди звук, коли є навушники: у них, на гучний динамік чи до вуха
+        routes = menu().apply { Route.entries.forEach { r -> item(r, r.icon, r.title) { routesOpen = false; call?.sound?.choose(r) } } }
+        talk = column(routes, voices, row(mic, loud, voice, cam, round(R.drawable.ic_hang, "Завершить", RED) { call?.hangup() }))
         // Список — по ширині пунктів, по центру над «Голос» (вона посередині ряду)
-        voices.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(18) }
+        listOf(voices, routes).forEach { it.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(18) } }
         ring = column(row(round(R.drawable.ic_hang, "Отклонить", RED, 76) { call?.hangup() }, round(R.drawable.phone, "Ответить", GREEN, 76) { answer() }))
 
         ui = FrameLayout(this).apply {
@@ -242,6 +266,9 @@ class MainActivity : Activity() {
         setContentView(FrameLayout(this).apply {
             addView(remote, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(ui, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            // У мінівіконці без відео другого — емблема, а не порожнє вікно
+            pipFace = ImageView(context).apply { setImageResource(R.drawable.emblem); visibility = View.GONE }
+            addView(pipFace, FrameLayout.LayoutParams(dp(64), dp(64), Gravity.CENTER))
             setOnClickListener { toggle() }
         })
 
@@ -271,6 +298,35 @@ class MainActivity : Activity() {
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); take(i) }
     override fun onStart() { super.onStart(); shown = true; Push.sync(this); Update.plan(this) }
     override fun onStop() { super.onStop(); shown = false }
+
+    // ── Мінівіконце: згорнули відеорозмову — другий лишається в куті екрана
+    private fun canPip() = Build.VERSION.SDK_INT >= 26 && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) &&
+        call?.let { it.phase == Phase.LIVE && it.remoteCam } == true
+    private fun pipParams(c: CallSession): PictureInPictureParams = PictureInPictureParams.Builder()
+        // Android приймає від 1:2,39 до 2,39:1
+        .setAspectRatio(Rational((c.remote.ratio.coerceIn(0.42f, 2.38f) * 1000).toInt(), 1000))
+        .setActions(listOf(
+            RemoteAction(Icon.createWithResource(this, CallService.micIcon(c.micOn)), "Микрофон", CallService.micTitle(c.micOn), CallService.tap(this, "mic")),
+            RemoteAction(Icon.createWithResource(this, R.drawable.ic_hang), "Завершить", "Завершить звонок", CallService.tap(this, "hang"))))
+        // З Android 12 віконце відкриває сама система — і жестом «додому» теж
+        .apply { if (Build.VERSION.SDK_INT >= 31) { setAutoEnterEnabled(canPip()); setSeamlessResizeEnabled(false) } }
+        .build()
+    private fun shrink(): Boolean = canPip() && runCatching { enterPictureInPictureMode(pipParams(call!!)) }.getOrDefault(false)
+    override fun onUserLeaveHint() { super.onUserLeaveHint(); if (Build.VERSION.SDK_INT < 31) shrink() }
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (shrink()) return
+        if (call?.phase == Phase.LIVE) moveTaskToBack(true) else super.onBackPressed()
+    }
+    override fun onPictureInPictureModeChanged(on: Boolean, cfg: Configuration) {
+        super.onPictureInPictureModeChanged(on, cfg)
+        Log.i(TAG, "pip $on")
+        pip = on
+        touch()
+        draw()
+    }
+
     override fun onRequestPermissionsResult(c: Int, p: Array<String>, r: IntArray) {
         Push.sync(this)
         if (placeAsk == null) return
@@ -297,6 +353,7 @@ class MainActivity : Activity() {
         if (BuildConfig.DEBUG) {
             i.getStringExtra("api")?.let { Api.debugBase = it }
             i.getStringExtra("update")?.let { u -> work.launch { delay(4000); Update.install(applicationContext, u) } }
+            i.getStringExtra("note")?.let { CallService.tap(this, it).send() } // кнопка зі шторки чи мінівіконця
             i.getStringExtra("tap")?.let { t ->
                 touch(); draw() // у відеорозмові кнопки могли сховатись
                 val found = arrayListOf<View>().also { window.decorView.findViewsWithText(it, t, View.FIND_VIEWS_WITH_TEXT or View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION) }
@@ -394,11 +451,14 @@ class MainActivity : Activity() {
     private fun dial(voice: Boolean) {
         // Гроза — не дзвонимо зовсім; якщо прапорець застарів, сервер однаково відповість грозою
         if (stormy && call == null) { last = STORM; Toast.makeText(this, STORM, Toast.LENGTH_SHORT).show(); draw(); return }
+        if (call == null && gsm()) return
         if (call == null && Api.key != null && allowed()) begin(CallSession(this, voice, null))
     }
-    private fun answer() { if (allowed()) call?.answer() }
+    private fun answer() { if (!gsm() && allowed()) call?.answer() }
+    private fun gsm(): Boolean = Sound.gsm(this).also { if (it) Toast.makeText(this, "Сначала закончи обычный звонок", Toast.LENGTH_SHORT).show() }
+    private fun heads(c: CallSession) = c.sound.have.any { it.headset }
     private fun begin(c: CallSession) { touch(); Push.hushRing(this); bind(c); c.start(); draw() }
-    private fun canSwap() = call?.let { it.phase == Phase.LIVE && it.remoteCam && it.camOn } == true
+    private fun canSwap() = call?.let { !pip && it.phase == Phase.LIVE && it.remoteCam && it.camOn } == true
     private fun bind(c: CallSession) {
         call = c
         swapped = false
@@ -414,7 +474,11 @@ class MainActivity : Activity() {
     }
 
     private fun draw() {
-        call?.takeIf { it.phase == Phase.ENDED }?.let { last = it.status; it.onChange = null; call = null; remote.clearImage(); self.clearImage(); leave() }
+        call?.takeIf { it.phase == Phase.ENDED }?.let {
+            last = it.status; it.onChange = null; call = null; remote.clearImage(); self.clearImage()
+            // Порожнє мінівіконце не лишаємо
+            if (pip) { goBack = false; finish() } else leave()
+        }
         val c = call
         val p = c?.phase
         val key = Api.key != null
@@ -424,13 +488,15 @@ class MainActivity : Activity() {
             c == null && key && stormy -> STORM
             c == null && !key -> last.ifEmpty { "Нажми на звонок в Радовалке или вставь свою ссылку" }
             c == null -> last.ifEmpty { if (Api.push != null) "Звонки придут, даже если её закрыть" else "Пока открыта, принимает звонки" }
+            p == Phase.LIVE && c.status.isEmpty() && c.hold != null -> c.hold
             p == Phase.LIVE && c.status.isEmpty() -> ((SystemClock.elapsedRealtime() - c.liveAt) / 1000)
                 .let { "%d:%02d".format(it / 60, it % 60) + if (c.hushed) " · звук выключен" else "" }
             else -> c.status
         }
         val video = p == Phase.LIVE && c.remoteCam
         if (p != Phase.LIVE) voicesOpen = false
-        val rest = video && !voicesOpen && SystemClock.elapsedRealtime() - touched > 6000
+        if (c == null || !heads(c)) routesOpen = false
+        val rest = video && !voicesOpen && !routesOpen && SystemClock.elapsedRealtime() - touched > 6000
         if (rest != calm) { calm = rest; TransitionManager.beginDelayedTransition(ui, Fade()) }
         idle.visibility = vis(c == null)
         starters.visibility = vis(key)
@@ -441,8 +507,11 @@ class MainActivity : Activity() {
         talk.visibility = vis(c != null && p != Phase.INCOMING && !calm)
         voice.visibility = vis(p == Phase.LIVE)
         voices.visibility = vis(voicesOpen)
+        routes.visibility = vis(routesOpen)
+        ui.visibility = vis(!pip)
+        pipFace.visibility = vis(pip && !video)
         remote.visibility = vis(video)
-        selfBox.visibility = vis(c?.camOn == true)
+        selfBox.visibility = vis(c?.camOn == true && !c.held)
         info.visibility = vis(!calm)
         if (avatar.visibility != vis(!video) || info.tag == null) {
             info.tag = true
@@ -466,14 +535,14 @@ class MainActivity : Activity() {
         }
         if (c != null) {
             mic.set(if (c.micOn) R.drawable.ic_mic else R.drawable.ic_mic_off, "Микрофон", if (c.micOn) PLAIN else OFF)
-            loud.set(R.drawable.ic_loud, "Громко", if (c.loud) CREAM else PLAIN)
+            // Є навушники — кнопка показує, куди йде звук, і відкриває вибір; нема — просто «Громко»
+            val heads = heads(c)
+            loud.set(if (heads) c.route.icon else R.drawable.ic_loud, if (heads) c.route.title else "Громко", if (c.route == Route.EAR) PLAIN else CREAM)
+            routes.mark(c.route)
+            for (i in 0 until routes.childCount) routes.getChildAt(i).run { visibility = vis(tag in c.sound.have) }
             cam.set(if (c.camOn) R.drawable.ic_cam else R.drawable.ic_cam_off, "Камера", if (c.camOn) PLAIN else OFF)
             voice.set(R.drawable.ic_voice, "Голос", if (c.speaker != null) CREAM else PLAIN)
-            val chosen: Any = c.speaker ?: PLAIN_VOICE
-            for (i in 0 until voices.childCount) voices.getChildAt(i).run {
-                val on = tag == chosen
-                if (isSelected != on) { isSelected = on; background = shape(if (on) 0x40FFF4FA else Color.TRANSPARENT, dp(18).toFloat()) }
-            }
+            voices.mark(c.speaker ?: PLAIN_VOICE)
             // Віконце й великий екран міняються місцями, кожне дзеркалить лише мене з фронтальної
             val swap = swapped && canSwap()
             swapped = swap
@@ -485,13 +554,22 @@ class MainActivity : Activity() {
             self.setMirror(!swap && c.front)
             remote.setMirror(swap && c.front)
         }
+        // Мінівіконце знає розмір кадру й мікрофон наперед: з Android 12 воно відкривається саме
+        if (Build.VERSION.SDK_INT >= 26) {
+            val now = if (c == null) "" else "${canPip()} ${c.micOn} ${(c.remote.ratio * 20).toInt()}"
+            if (now != pipKey) {
+                pipKey = now
+                if (c != null) runCatching { setPictureInPictureParams(pipParams(c)) }
+                else if (Build.VERSION.SDK_INT >= 31) runCatching { setPictureInPictureParams(PictureInPictureParams.Builder().setAutoEnterEnabled(false).build()) }
+            }
+        }
         // Кнопки збоку телефона міняють саме гучність розмови
         volumeControlStream = if (c == null || p == Phase.INCOMING) AudioManager.USE_DEFAULT_STREAM_TYPE else c.sound.stream
         if (seeing) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // Кнопки розмови — й поверх заблокованого екрана
         if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(c != null || waking); setTurnScreenOn(waking || p == Phase.INCOMING) }
         // Телефон біля вуха — екран гасне, щоб щока не натискала кнопки
-        val ear = c != null && p != Phase.INCOMING && !seeing && !c.loud
+        val ear = c != null && p != Phase.INCOMING && !seeing && !c.held && c.route == Route.EAR
         near?.let { if (ear && !it.isHeld) it.acquire(4 * 3600_000L) else if (!ear && it.isHeld) it.release() }
         signals(p)
     }
@@ -505,8 +583,10 @@ class MainActivity : Activity() {
         if (c.phase != Phase.LIVE) return super.onKeyDown(code, e)
         touch()
         val was = c.hushed
+        val soft = c.sound.soft
         // Тиша — лише окремим натисканням і коли екран видно: не утриманням і не біля вуха
         c.volume(code == KeyEvent.KEYCODE_VOLUME_UP, e.repeatCount == 0 && near?.isHeld != true)
+        if (c.sound.soft != soft && c.sound.soft > 0) Toast.makeText(this, "Ещё тише: ${c.sound.soft} из ${Sound.SOFT.lastIndex}", Toast.LENGTH_SHORT).show()
         if (c.hushed != was) Toast.makeText(this, if (c.hushed) "Звук выключен — кнопкой вверх вернуть" else "Звук включён", Toast.LENGTH_SHORT).show()
         return true
     }
@@ -522,7 +602,7 @@ class MainActivity : Activity() {
     }
 
     private fun signals(p: Phase?) {
-        if (p == Phase.INCOMING && ringtone == null && !quietRing) {
+        if (p == Phase.INCOMING && ringtone == null && !quietRing && !Sound.gsm(this)) {
             ringtone = RingtoneManager.getRingtone(this, Push.melody(this))
                 ?.apply { if (Build.VERSION.SDK_INT >= 28) isLooping = true; play() }
             val w = longArrayOf(0, 500, 300, 500, 1200)
@@ -531,7 +611,7 @@ class MainActivity : Activity() {
         }
         if (p != Phase.INCOMING || quietRing) { ringtone?.stop(); ringtone = null; vibrator.cancel() }
         if (p != Phase.INCOMING) quietRing = false
-        if (p == Phase.CALLING && tone == null) tone = runCatching { ToneGenerator(call!!.sound.stream, 60).apply { startTone(ToneGenerator.TONE_SUP_RINGTONE) } }.getOrNull()
+        if (p == Phase.CALLING && tone == null) tone = runCatching { ToneGenerator(AudioManager.STREAM_VOICE_CALL, 60).apply { startTone(ToneGenerator.TONE_SUP_RINGTONE) } }.getOrNull()
         if (p != Phase.CALLING) { tone?.release(); tone = null }
     }
 }

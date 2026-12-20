@@ -49,7 +49,9 @@ import java.nio.ByteBuffer
 /** Куди показувати відео: екран може зникнути й зʼявитись, а доріжка лишається. */
 class Screen : VideoSink {
     @Volatile var target: VideoSink? = null
-    override fun onFrame(f: VideoFrame) { target?.onFrame(f) }
+    /** Ширина до висоти кадру: з нею мінівіконце нічого не обрізає. */
+    @Volatile var ratio = 9f / 16; private set
+    override fun onFrame(f: VideoFrame) { ratio = f.rotatedWidth.toFloat() / f.rotatedHeight; target?.onFrame(f) }
 }
 
 /** Один дзвінок. Обмін — той самий, що в Радовалки (js/call.js): опис зʼєднання разом з адресами, через сервер. */
@@ -73,7 +75,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     private val scope = CoroutineScope(job + Dispatchers.Main)
     private val caller = ring == null
     private var id = ring?.optLong("id") ?: 0L
-    val sound = Sound(app)
+    val sound = Sound(app, !voice).also { it.onChange = { hear(); changed() } }
 
     var phase = if (caller) Phase.CALLING else Phase.INCOMING; private set
     var status = if (caller) "Звоним…" else if (voice) "Звонок голосом" else "Видеозвонок"; private set
@@ -91,7 +93,11 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     var eco = Api.eco(cell); private set
     var peerEco = false; private set
     private val low get() = eco || peerEco
-    var loud = !voice; private set
+    val route get() = sound.route
+    /** Йде звичайний телефонний дзвінок: наша розмова чекає, мовчки й без камери. */
+    var held = false; private set
+    var peerHeld = false; private set
+    val hold get() = if (held) "Ждёт: идёт обычный звонок" else if (peerHeld) "Говорит по телефону, подожди" else null
     /** Другого не чути зовсім: бічною кнопкою нижче мінімуму, який дає Android. */
     @Volatile var hushed = false; private set
     val speaker get() = fx.voice
@@ -113,12 +119,14 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     private var handled = 0
     private var down: Job? = null
 
-    private fun set(p: Phase, s: String) { phase = p; status = s; Log.i(TAG, "phase $p $s"); onChange?.invoke() }
+    private fun changed() { CallService.refresh(app); onChange?.invoke() }
+    private fun set(p: Phase, s: String) { phase = p; status = s; Log.i(TAG, "phase $p $s"); changed() }
 
     fun start() {
         current = this
         Log.i(TAG, "phase $phase $status")
         if (caller) scope.launch { guard("Не получилось начать звонок") { call() } } else watch()
+        scope.launch { while (true) { delay(1000); if (phase != Phase.INCOMING) hold(Sound.gsm(app)) } }
         scope.launch {
             delay(55_000)
             if (!answered) finish(if (caller) "timeout" else null, if (caller) "Не отвечает" else "Пропущенный звонок")
@@ -193,8 +201,6 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
             ready = true
         }
         sound.start()
-        sound.speaker(loud)
-        sound.full()
         val adm = sound.module()
         val f = PeerConnectionFactory.builder().setAudioDeviceModule(adm).setAudioProcessingFactory(processing)
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
@@ -204,7 +210,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         trash += { f.dispose() }
         val src = f.createAudioSource(MediaConstraints())
         trash += { src.dispose() }
-        audio = f.createAudioTrack("a", src).also { it.setEnabled(micOn) }
+        audio = f.createAudioTrack("a", src).also { it.setEnabled(micOn && !held) }
         if (!voice) startCam()
 
         val ice = runCatching { Api.get("call/ice").getJSONArray("iceServers") }.getOrNull()
@@ -234,7 +240,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         override fun onTrack(t: RtpTransceiver) {
             when (val track = t.receiver.track()) {
                 is VideoTrack -> track.addSink(remote)
-                is AudioTrack -> { remoteAudio = track; track.setVolume(if (hushed) 0.0 else 1.0) }
+                is AudioTrack -> { remoteAudio = track; hear() }
             }
         }
         override fun onDataChannel(d: DataChannel) { scope.launch { wire(d) } }
@@ -255,7 +261,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
             down?.cancel(); down = null
             if (liveAt == 0L) {
                 liveAt = SystemClock.elapsedRealtime()
-                sound.speaker(loud) // запуск звуку міг скинути вибір динаміка
+                sound.turn() // запуск звуку міг скинути вибір динаміка
                 scope.launch { while (true) { delay(20_000); runCatching { Api.post("call/beat", JSONObject().put("id", id)) } } }
             }
             set(Phase.LIVE, "")
@@ -344,14 +350,15 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         dc = d
         d.registerObserver(object : DataChannel.Observer {
             override fun onBufferedAmountChange(l: Long) {}
-            override fun onStateChange() { scope.launch { tellCam(); tellEco(); quality() } }
+            override fun onStateChange() { scope.launch { tellCam(); tellEco(); tellHold(); quality() } }
             override fun onMessage(b: DataChannel.Buffer) {
                 val a = ByteArray(b.data.remaining()).also { b.data.get(it) }
                 val m = runCatching { JSONObject(String(a)) }.getOrNull() ?: return
                 scope.launch {
                     if (m.has("bye")) finish(null, "Звонок завершён")
-                    else if (m.has("cam")) { remoteCam = m.optBoolean("cam"); onChange?.invoke() }
-                    if (m.has("eco")) { peerEco = m.optBoolean("eco"); quality(); onChange?.invoke() }
+                    else if (m.has("cam")) { remoteCam = m.optBoolean("cam"); changed() }
+                    if (m.has("hold")) { peerHeld = m.optBoolean("hold"); changed() }
+                    if (m.has("eco")) { peerEco = m.optBoolean("eco"); quality(); changed() }
                 }
             }
         })
@@ -362,7 +369,8 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         if (phase == Phase.ENDED) return
         runCatching { dc?.takeIf { it.state() == DataChannel.State.OPEN }?.send(DataChannel.Buffer(ByteBuffer.wrap(m.toString().toByteArray()), false)) }
     }
-    private fun tellCam() = tell(JSONObject().put("cam", camOn).apply { if (video == null) put("none", true) })
+    private fun tellCam() = tell(JSONObject().put("cam", camOn && !held).apply { if (video == null) put("none", true) })
+    private fun tellHold() = tell(JSONObject().put("hold", held))
     private fun tellEco() = tell(JSONObject().put("eco", eco))
 
     fun toggleEco() {
@@ -370,12 +378,12 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         Api.eco(cell, eco)
         tellEco()
         quality()
-        onChange?.invoke()
+        changed()
     }
     private fun capture() = if (low) Triple(ECO_W, ECO_H, ECO_FPS) else Triple(W, H, FPS)
     /** Стеля якості для мого відео: розмір кадру з камери й найбільша швидкість відправки. */
     private fun quality() {
-        if (camOn) capture().let { (w, h, fps) -> runCatching { capturer?.changeCaptureFormat(w, h, fps) } }
+        if (camOn && !held) capture().let { (w, h, fps) -> runCatching { capturer?.changeCaptureFormat(w, h, fps) } }
         val s = pc?.transceivers?.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }?.sender ?: return
         runCatching {
             val p = s.parameters
@@ -404,6 +412,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         return true
     }
     fun toggleCam() {
+        if (held) return // камеру повернемо самі, коли звичайний дзвінок скінчиться
         val v = video
         if (v == null) {
             if (!startCam()) return
@@ -416,29 +425,44 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
             if (camOn) capture().let { (w, h, fps) -> capturer?.startCapture(w, h, fps) } else capturer?.stopCapture()
         }
         tellCam()
-        onChange?.invoke()
+        changed()
     }
     /** Камера з іншого боку: у Samsung їх більше двох, і «наступна» могла б виявитись ширококутною тієї ж сторони. */
     fun flip() {
         val cams = Camera2Enumerator(app)
         val other = cams.deviceNames.firstOrNull { cams.isFrontFacing(it) != front } ?: return
         capturer?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
-            override fun onCameraSwitchDone(f: Boolean) { scope.launch { front = f; onChange?.invoke() } }
+            override fun onCameraSwitchDone(f: Boolean) { scope.launch { front = f; changed() } }
             override fun onCameraSwitchError(e: String?) {}
         }, other)
     }
-    fun toggleMic() { micOn = !micOn; audio?.setEnabled(micOn); onChange?.invoke() }
-    fun toggleLoud() { loud = !loud; sound.speaker(loud); onChange?.invoke() }
+    fun toggleMic() { micOn = !micOn; audio?.setEnabled(micOn && !held); changed() }
+    private fun hear() { remoteAudio?.setVolume(if (hushed || held) 0.0 else sound.gain) }
+    /** Відповіли на звичайний дзвінок — мовчимо й не знімаємо; поклали там — розмова триває, як була. */
+    private fun hold(on: Boolean) {
+        if (on == held) return
+        held = on
+        Log.i(TAG, "hold $on")
+        audio?.setEnabled(micOn && !on)
+        if (!on) sound.resume()
+        hear()
+        if (camOn) {
+            video?.setEnabled(!on)
+            runCatching { if (on) capturer?.stopCapture() else capture().let { (w, h, fps) -> capturer?.startCapture(w, h, fps) } }
+        }
+        tellCam()
+        tellHold()
+        changed()
+    }
     /** Смішний голос зі списку; null — свій. */
-    fun speakAs(v: Voice?) { fx.voice = v; onChange?.invoke() }
-    /** Бічні кнопки гучності: униз з мінімуму — тиша, угору з тиші — знову чути. */
+    fun speakAs(v: Voice?) { fx.voice = v; changed() }
+    /** Бічні кнопки гучності: нижче мінімуму Android — ще тихіші ступені, далі тиша; угору з тиші — знову чути. */
     fun volume(up: Boolean, mayHush: Boolean) {
-        val quiet = if (up) false else hushed || !sound.step(false) && mayHush
-        if (up && !hushed) sound.step(true)
-        if (quiet == hushed) return
-        hushed = quiet
-        remoteAudio?.setVolume(if (quiet) 0.0 else 1.0)
-        onChange?.invoke()
+        if (hushed) { if (!up) return; hushed = false }
+        else if (!sound.step(up) && mayHush) hushed = true
+        hear()
+        Log.i(TAG, "volume soft ${sound.soft} hushed $hushed")
+        changed()
     }
 
     // ── Кінець
@@ -458,6 +482,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         self.target = null
         fx.voice = null
         current = null
+        sound.detach()
         set(Phase.ENDED, text)
         app.stopService(Intent(app, CallService::class.java))
         job.cancel()

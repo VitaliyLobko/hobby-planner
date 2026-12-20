@@ -158,12 +158,14 @@ class Push : PushService() {
             setOnClickPendingIntent(R.id.no, no)
             setOnClickPendingIntent(R.id.yes, answer)
         }
-        val b = builder(this, "ring").setSmallIcon(R.drawable.phone).setContentTitle(n.str("title")).setContentText(n.str("body"))
+        // Посеред звичайної розмови мелодія грала б просто у вухо — лише картка й вібрація
+        val busy = Sound.gsm(this)
+        val b = builder(this, if (busy) "wait" else "ring").setSmallIcon(R.drawable.phone).setContentTitle(n.str("title")).setContentText(n.str("body"))
             .setCategory(Notification.CATEGORY_CALL).setVisibility(Notification.VISIBILITY_PUBLIC).setOngoing(true)
             .setContentIntent(full).setFullScreenIntent(full, true)
         if (Build.VERSION.SDK_INT >= 26) b.setTimeoutAfter(55_000)
         b.setStyle(Notification.DecoratedCustomViewStyle()).setCustomContentView(card).setCustomHeadsUpContentView(card)
-        notes.notify("ring", 0, b.build().apply { flags = flags or Notification.FLAG_INSISTENT })
+        notes.notify("ring", 0, b.build().apply { if (!busy) flags = flags or Notification.FLAG_INSISTENT })
         // Відповіли на іншому пристрої або передумали — замовкаємо
         work.launch {
             repeat(18) {
@@ -196,10 +198,10 @@ class Push : PushService() {
 
     companion object {
         private const val FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        private val NAMES = mapOf("letters" to "Письма и всё остальное", "game" to "Игры", "buzz" to "Звоночек", "urgent" to "Срочное", "quiet" to "Без звука", "ring" to "Звонки")
+        private val NAMES = mapOf("letters" to "Письма и всё остальное", "game" to "Игры", "buzz" to "Звоночек", "urgent" to "Срочное", "quiet" to "Без звука", "ring" to "Звонки", "wait" to "Звонок во время разговора")
         private val VIBRO = mapOf("letters" to longArrayOf(0, 220, 120, 480), "game" to longArrayOf(0, 180, 90, 180, 90, 420),
             "buzz" to longArrayOf(0, 180, 100, 380, 550, 180, 100, 380, 550, 180, 100, 380, 550, 180, 100, 380),
-            "urgent" to longArrayOf(0, 500, 200, 500, 200, 900), "ring" to longArrayOf(0, 500, 300, 500, 1200))
+            "urgent" to longArrayOf(0, 500, 200, 500, 200, 900), "ring" to longArrayOf(0, 500, 300, 500, 1200), "wait" to longArrayOf(0, 300, 200, 300))
 
         fun builder(ctx: Context, channel: String): Notification.Builder {
             @Suppress("DEPRECATION")
@@ -208,13 +210,14 @@ class Push : PushService() {
                 if (channel == "quiet") return@apply
                 setPriority(Notification.PRIORITY_MAX)
                 setVibrate(VIBRO[channel])
-                setSound(if (channel == "ring") melody(ctx) else RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
+                if (channel != "wait") setSound(if (channel == "ring") melody(ctx) else RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
             }
             // Звук каналу після створення не змінити — на кожну мелодію свій канал
             val id = if (channel == "ring") "ring-${Api.ring}" else channel
             if (channel == "ring") ctx.notes.notificationChannels.filter { it.id.startsWith("ring") && it.id != id }.forEach { ctx.notes.deleteNotificationChannel(it.id) }
             ctx.notes.createNotificationChannel(NotificationChannel(id, NAMES[channel], if (channel == "quiet") NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_HIGH).apply {
                 VIBRO[channel]?.let { vibrationPattern = it; enableVibration(true) }
+                if (channel == "wait") setSound(null, null)
                 if (channel == "ring") setSound(melody(ctx),
                     AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build())
             })
@@ -251,6 +254,9 @@ class Push : PushService() {
 /** Кнопки сповіщень, які не відкривають застосунок: «Отклонить» і «Я в порядке». */
 class NoteButton : BroadcastReceiver() {
     override fun onReceive(ctx: Context, i: Intent) {
+        // Кнопки розмови в шторці й мінівіконці (CallService.tap)
+        if (i.action == "hang") { CallSession.current?.hangup(); return }
+        if (i.action == "mic") { CallSession.current?.toggleMic(); return }
         Api.init(ctx)
         val body = JSONObject(i.getStringExtra("body") ?: return)
         val decline = i.action == "decline"
