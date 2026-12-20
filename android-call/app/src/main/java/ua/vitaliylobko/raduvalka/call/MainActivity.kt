@@ -257,7 +257,7 @@ class MainActivity : Activity() {
         voices = menu().apply {
             screenText = item(SCREEN_ITEM, R.drawable.ic_screen, SHOW) { voicesOpen = false; screen() }
             (listOf<Voice?>(null) + Voice.entries).forEach { v ->
-                item(v ?: PLAIN_VOICE, v?.icon ?: R.drawable.ic_mic, v?.title ?: "Обычный") { voicesOpen = false; call?.speakAs(v) }
+                item(v ?: PLAIN_VOICE, v?.icon ?: R.drawable.ic_mic, v?.title ?: "Обычный голос") { voicesOpen = false; call?.speakAs(v) }
             }
         }
         // Куди звук, коли є навушники: у них, на гучний динамік чи до вуха
@@ -545,7 +545,8 @@ class MainActivity : Activity() {
         if (!pip && requestedOrientation != turn) requestedOrientation = turn
         if (p != Phase.LIVE) voicesOpen = false
         if (c == null || !heads(c)) routesOpen = false
-        val rest = video && !voicesOpen && !routesOpen && SystemClock.elapsedRealtime() - touched > 6000
+        // На паузі підпис «Ждёт: …» не ховаємо, а слабкий звʼязок видно й без кнопок
+        val rest = video && c?.hold == null && !voicesOpen && !routesOpen && SystemClock.elapsedRealtime() - touched > 6000
         if (rest != calm) { calm = rest; TransitionManager.beginDelayedTransition(ui, Fade()) }
         idle.visibility = vis(c == null)
         starters.visibility = vis(key)
@@ -562,7 +563,7 @@ class MainActivity : Activity() {
         pipFace.visibility = vis(pip && !video)
         remote.visibility = vis(video)
         selfBox.visibility = vis(c?.camOn == true && !c.held && !c.sharing)
-        info.visibility = vis(!calm)
+        info.visibility = vis(!calm || c?.weak != null)
         if (avatar.visibility != vis(!video) || info.tag == null) {
             info.tag = true
             avatar.visibility = vis(!video)

@@ -225,7 +225,12 @@ try {
   await js(`document.querySelector('.call-end').click()`);
   await phoneSays(/phase ENDED/, 'кінця в мінівіконці', 10000);
   await wait(4000); phone('1-phone-pip-ended');
-  assert(!/PINNED|mode=pinned/i.test(adb('shell', 'dumpsys', 'activity', 'containers').toString().split('\n').filter((l) => /pinned/i.test(l) && l.includes(APP)).join('\n')), 'порожнє мінівіконце лишилось');
+  const seen = () => adb('shell', 'dumpsys', 'activity', 'activities').toString().split('\n').filter((l) => /ResumedActivity|VisibleActivity/.test(l)).join('\n');
+  console.log('  ', seen().trim());
+  assert(!seen().includes(APP), 'порожнє мінівіконце лишилось');
+  adb('logcat', '-c');
+  adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`); await wait(5000); phone('1-phone-after-pip');
+  assert(seen().includes(APP) && !/pip true/.test(log()), 'після мінівіконця застосунок не відкрився на весь екран');
   open(); await wait(2500);
   await until(`!document.querySelector('.call') || ${mode('end')} || document.querySelector('.call-status')?.textContent.includes('завершён')`, 'кінця', 8000);
   await wait(4000);
