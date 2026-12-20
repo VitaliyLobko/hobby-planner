@@ -274,6 +274,39 @@ try {
   await until(`!document.querySelector('.call') || /Не может|завершён/.test(document.querySelector('.call-status')?.textContent)`, 'відмови', 12000);
   assert(!/FATAL EXCEPTION/.test(log()), 'застосунок упав');
 
+  console.log('3б. Дзвонить інша Звонилка: спершу сам дзвінок, адреси — вже після «Ответить»');
+  await until(`!document.querySelector('.call')`, 'кінця минулого');
+  adb('logcat', '-c');
+  await js(`(async () => {
+    const { send, get } = await import('/js/api.js');
+    const { seal } = await import('/js/seal.js');
+    const { call } = await send('call', 'POST', { pre: true, audio: true });
+    window.other = { id: call.id, go: async () => {
+      const pc = window.other.pc = new RTCPeerConnection();
+      const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+      pc.createDataChannel('ctl'); pc.addTrack(mic.getTracks()[0], mic); pc.addTransceiver('video');
+      await pc.setLocalDescription(await pc.createOffer());
+      await new Promise((r) => { setTimeout(r, 2500); });
+      await send('call/offer', 'POST', { id: call.id, offer: await seal(JSON.stringify(pc.localDescription)) });
+      for (let i = 0; i < 60; i++) { const { call: now } = await get('call'); if (now.answer) { await pc.setRemoteDescription(JSON.parse(now.answer)); return; } await new Promise((r) => { setTimeout(r, 300); }); }
+    } };
+  })()`);
+  await phoneSays(/phase INCOMING/, 'вхідного без адрес', 15000);
+  tap('Ответить');
+  await phoneSays(/phase CONNECTING/, 'відповіді', 10000);
+  await js('void window.other.go()');
+  await phoneSays(/phase LIVE/, 'розмови після адрес', 30000);
+  await wait(3000);
+  const far = await js(`(async () => { let n = 0; (await window.other.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') n = r.packetsReceived; }); return n; })()`);
+  console.log('   звук з телефона:', far);
+  assert(far > 50, 'звук не дійшов');
+  phone('3b-phone-live');
+  tap('Завершить');
+  await phoneSays(/phase ENDED/, 'кінця', 10000);
+  await js('window.other.pc.close()');
+  await wait(3000);
+  assert(!/FATAL EXCEPTION/.test(log()), 'застосунок упав');
+
   console.log('4. Закрита звонилка: сповіщення й дзвінок через справжній push Google');
   let sub;
   for (let i = 0; i < 60 && !sub; i++) { if (i % 15 === 0) open(); await wait(2000); sub = sql.prepare("SELECT * FROM push WHERE side = 'vin'").get(); }

@@ -25,8 +25,8 @@ class LinkTest {
 
     @Test fun whoseFault() {
         assertNull(Link.say(Link.GOOD, Link.GOOD, "неё"))
-        assertEquals("слабая связь у тебя", Link.say(Link.MINE, Link.WEAK, "неё"))
-        assertEquals("слабая связь у неё", Link.say(Link.WEAK, Link.MINE, "неё"))
-        assertEquals("слабая связь", Link.say(Link.GOOD, Link.WEAK, "неё"))
+        assertEquals("Слабая связь у тебя", Link.say(Link.MINE, Link.WEAK, "неё"))
+        assertEquals("Слабая связь у неё", Link.say(Link.WEAK, Link.MINE, "неё"))
+        assertEquals("Слабая связь", Link.say(Link.GOOD, Link.WEAK, "неё"))
     }
 }

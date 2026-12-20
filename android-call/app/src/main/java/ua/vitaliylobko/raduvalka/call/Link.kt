@@ -19,9 +19,9 @@ class Link {
         const val MINE = 2
 
         fun say(own: Int, peer: Int, peerName: String): String? = when {
-            own == MINE -> "слабая связь у тебя"
-            peer == MINE -> "слабая связь у $peerName"
-            own == WEAK || peer == WEAK -> "слабая связь"
+            own == MINE -> "Слабая связь у тебя"
+            peer == MINE -> "Слабая связь у $peerName"
+            own == WEAK || peer == WEAK -> "Слабая связь"
             else -> null
         }
     }

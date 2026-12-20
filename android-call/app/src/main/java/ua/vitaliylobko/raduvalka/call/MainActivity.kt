@@ -535,8 +535,9 @@ class MainActivity : Activity() {
             c == null && !key -> last.ifEmpty { "Нажми на звонок в Радовалке или вставь свою ссылку" }
             c == null -> last.ifEmpty { if (Api.push != null) "Звонки придут, даже если её закрыть" else "Пока открыта, принимает звонки" }
             p == Phase.LIVE && c.status.isEmpty() && c.hold != null -> c.hold
+            p == Phase.LIVE && c.status.isEmpty() && c.weak != null -> c.weak
             p == Phase.LIVE && c.status.isEmpty() -> ((SystemClock.elapsedRealtime() - c.liveAt) / 1000)
-                .let { "%d:%02d".format(it / 60, it % 60) + if (c.hushed) " · звук выключен" else if (c.weak != null) " · ${c.weak}" else if (c.sharing) " · показываешь экран" else "" }
+                .let { "%d:%02d".format(it / 60, it % 60) + if (c.hushed) " · звук выключен" else if (c.sharing) " · показываешь экран" else "" }
             else -> c.status
         }
         val video = p == Phase.LIVE && c.remoteCam
@@ -577,7 +578,7 @@ class MainActivity : Activity() {
         val waiting = c != null && p != Phase.LIVE
         if (waiting != pulse.isStarted) { if (waiting) pulse.start() else pulse.end() }
         val seeing = c != null && (c.camOn || c.remoteCam)
-        qualityBox.visibility = vis(p == Phase.LIVE && seeing)
+        qualityBox.visibility = vis(p == Phase.LIVE && seeing && c?.hold == null)
         val eco = c != null && (c.eco || c.peerEco)
         if (quality.text.isEmpty() || quality.isSelected != eco) {
             quality.isSelected = eco
