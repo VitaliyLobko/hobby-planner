@@ -24,12 +24,17 @@ class CallService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (Build.VERSION.SDK_INT >= 26) notes.createNotificationChannel(NotificationChannel("call", "Звонок", NotificationManager.IMPORTANCE_LOW))
         val n = note(this)
+        val screen = intent?.getBooleanExtra("screen", false) == true
         if (Build.VERSION.SDK_INT >= 30) {
             val cam = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or if (cam) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0)
+            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
+                (if (cam) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0) or
+                (if (screen) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0))
         } else startForeground(1, n)
         on = true
         last = ""
+        // Знімати екран Android дозволяє лише після того, як служба про це оголосила
+        if (screen) CallSession.current?.screenReady()
         return START_NOT_STICKY
     }
 
@@ -53,7 +58,7 @@ class CallService : Service() {
 
         /** Кнопка розмови поза самим застосунком: у шторці й у мінівіконці. what: hang, mic (NoteButton). */
         fun tap(ctx: Context, what: String): PendingIntent = PendingIntent.getBroadcast(ctx, 0,
-            Intent(ctx, NoteButton::class.java).setAction(what), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            Intent(ctx, NoteButton::class.java).setAction(what).addFlags(Intent.FLAG_RECEIVER_FOREGROUND), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         fun micIcon(on: Boolean) = if (on) R.drawable.ic_mic else R.drawable.ic_mic_off
         fun micTitle(on: Boolean) = if (on) "Выключить микрофон" else "Включить микрофон"
 

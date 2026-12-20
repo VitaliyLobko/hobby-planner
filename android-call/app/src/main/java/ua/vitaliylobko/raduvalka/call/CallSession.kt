@@ -4,7 +4,9 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjection
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
@@ -13,9 +15,11 @@ import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -38,6 +42,7 @@ import org.webrtc.PeerConnection.PeerConnectionState
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
+import org.webrtc.ScreenCapturerAndroid
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
@@ -89,7 +94,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     var front = true; private set
     // «Экономно»: стеля 480p і швидкості — і в мене, і (проханням через канал) у другого; нижче стелі WebRTC регулює сам.
     // Вибір пам'ятається окремо для мобільного інтернету й Wi-Fi
-    private val cell = onCellular(app)
+    private var cell = onCellular(app)
     var eco = Api.eco(cell); private set
     var peerEco = false; private set
     private val low get() = eco || peerEco
@@ -118,6 +123,19 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     private var applied = 0
     private var handled = 0
     private var down: Job? = null
+    private var offer = ring?.str("offer") // опис того, хто дзвонить: міг ще не доїхати
+    private var prep: Deferred<Boolean>? = null
+    private var restarting = false
+    private var ping = 0L // скільки мс ходить запит до сервера; без відповіді — 9999
+    private val link = Link()
+    private var net = Link.GOOD
+    private var peerNet = Link.GOOD
+    val weak get() = Link.say(net, peerNet, if (Api.partner == "vin") "него" else "неё")
+    /** Замість камери йде екран телефона. */
+    var sharing = false; private set
+    var peerScreen = false; private set
+    private var screenAsk: Intent? = null
+    private var screenStop: (() -> Unit)? = null
 
     private fun changed() { CallService.refresh(app); onChange?.invoke() }
     private fun set(p: Phase, s: String) { phase = p; status = s; Log.i(TAG, "phase $p $s"); changed() }
@@ -125,7 +143,11 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     fun start() {
         current = this
         Log.i(TAG, "phase $phase $status")
-        if (caller) scope.launch { guard("Не получилось начать звонок") { call() } } else watch()
+        if (caller) scope.launch { guard("Не получилось начать звонок") { call() } } else {
+            // Поки дзвонить, телефон уже шукає дорогу до другого — після «Ответить» чекати майже нічого. Мікрофон і камера ще мовчать
+            prep = scope.async { runCatching { prepare() }.onFailure { Log.w(TAG, "prepare", it) }.isSuccess }
+            watch()
+        }
         scope.launch { while (true) { delay(1000); if (phase != Phase.INCOMING) hold(Sound.gsm(app)) } }
         scope.launch {
             delay(55_000)
@@ -141,15 +163,18 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     }
 
     private suspend fun call() {
-        open()
-        val p = pc!!
-        wire(p.createDataChannel("ctl", DataChannel.Init()))
-        p.addTransceiver(audio!!)
-        // Відео-«слот» є завжди: камеру можна ввімкнути посеред розмови без нового обміну
-        if (video != null) p.addTransceiver(video!!) else p.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
-        val offer = describe { p.createOffer(it, MediaConstraints()) }
+        val mine = scope.async {
+            open()
+            val p = pc!!
+            wire(p.createDataChannel("ctl", DataChannel.Init()))
+            p.addTransceiver(audio!!)
+            // Відео-«слот» є завжди: камеру можна ввімкнути посеред розмови без нового обміну
+            if (video != null) p.addTransceiver(video!!) else p.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
+            describe { p.createOffer(it, MediaConstraints()) }
+        }
+        // Дзвонимо одразу, опис з адресами доїде за мить (call/offer): другий дізнається про дзвінок раніше.
         // Не в scope: якщо покласти трубку саме зараз, відповідь потрібна, щоб скасувати дзвінок на сервері
-        val r = after.launchForResult { Api.post("call", JSONObject().put("offer", offer).put("audio", voice)) }
+        val r = after.launchForResult { Api.post("call", JSONObject().put("pre", true).put("audio", voice)) }
         if (phase == Phase.ENDED) return
         val c = r.optJSONObject("call")
         // Подзвонили одночасно — екран сам покаже вхідний
@@ -160,6 +185,13 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         Api.partner = if (c.str("by") == "vin") "vona" else "vin"
         if (!r.optBoolean("reaches")) set(Phase.CALLING, "Звоним… Уведомления у второго выключены")
         watch()
+        val body = JSONObject().put("id", id).put("offer", mine.await())
+        for (i in 1..3) {
+            val sent = runCatching { Api.post("call/offer", JSONObject(body.toString())) }
+            if (sent.isSuccess) break
+            if (i == 3) throw sent.exceptionOrNull()!! else delay(700)
+        }
+        Log.i(TAG, "offer sent")
     }
 
     private suspend fun CoroutineScope.launchForResult(block: suspend () -> JSONObject): JSONObject {
@@ -181,7 +213,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         scope.launch { guard("Не получилось ответить") {
             open()
             val p = pc!!
-            remoteDesc(ring!!.getString("offer"))
+            remoteDesc(awaitOffer())
             p.transceivers.forEach { t ->
                 t.sender.setTrack(if (t.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO) audio else video, false)
                 t.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
@@ -191,16 +223,36 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
             if (r.optBoolean("late")) finish(null, "Звонок уже закончился") else connectLimit()
         } }
     }
+    private suspend fun awaitOffer(): String {
+        repeat(20) {
+            offer?.let { return it }
+            delay(400)
+            val c = runCatching { Api.get("call") }.getOrNull()?.optJSONObject("call") ?: return@repeat
+            if (c.optLong("id") != id || c.optString("state") != "ring") { finish(null, "Звонок уже закончился"); throw CancellationException() }
+            offer = c.str("offer")
+        }
+        return offer ?: error("телефон звонящего молчит")
+    }
 
     private fun connectLimit() = scope.launch { delay(25_000); if (liveAt == 0L) finish("fail", "Не получилось соединиться") }
 
     private suspend fun open() {
         Intent(app, CallService::class.java).let { if (Build.VERSION.SDK_INT >= 26) app.startForegroundService(it) else app.startService(it) }
+        sound.start()
+        if (prep?.await() != true) prepare()
+        val f = factory!!
+        val src = f.createAudioSource(MediaConstraints())
+        trash += { src.dispose() }
+        audio = f.createAudioTrack("a", src).also { it.setEnabled(micOn && !held) }
+        if (!voice) startCam()
+    }
+
+    /** Усе, що не потребує ні мікрофона, ні камери: рушій, ретранслятор і свої адреси (їх WebRTC збирає наперед). */
+    private suspend fun prepare() {
         if (!ready) {
             PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(app).createInitializationOptions())
             ready = true
         }
-        sound.start()
         val adm = sound.module()
         val f = PeerConnectionFactory.builder().setAudioDeviceModule(adm).setAudioProcessingFactory(processing)
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
@@ -208,11 +260,6 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         factory = f
         trash += { adm.release() }
         trash += { f.dispose() }
-        val src = f.createAudioSource(MediaConstraints())
-        trash += { src.dispose() }
-        audio = f.createAudioTrack("a", src).also { it.setEnabled(micOn && !held) }
-        if (!voice) startCam()
-
         val ice = runCatching { Api.get("call/ice").getJSONArray("iceServers") }.getOrNull()
         if (phase == Phase.ENDED) throw CancellationException() // поклали трубку, поки питали
         val servers = (0 until (ice?.length() ?: 0)).map { ice!!.getJSONObject(it) }.map { s ->
@@ -224,6 +271,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         pc = f.createPeerConnection(PeerConnection.RTCConfiguration(servers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            iceCandidatePoolSize = 1
         }, events) ?: error("нет соединения")
     }
 
@@ -234,7 +282,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         }
         override fun onIceCandidate(c: IceCandidate) {
             val g = gathered
-            if (" typ relay" in c.sdp) scope.launch { delay(600); g.complete(Unit) }
+            if (" typ relay" in c.sdp) scope.launch { delay(300); g.complete(Unit) }
         }
         override fun onConnectionChange(s: PeerConnectionState) { scope.launch { state(s) } }
         override fun onTrack(t: RtpTransceiver) {
@@ -263,6 +311,8 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
                 liveAt = SystemClock.elapsedRealtime()
                 sound.turn() // запуск звуку міг скинути вибір динаміка
                 scope.launch { while (true) { delay(20_000); runCatching { Api.post("call/beat", JSONObject().put("id", id)) } } }
+                scope.launch { while (true) { delay(2000); listen() } }
+                follow()
             }
             set(Phase.LIVE, "")
         } else if (s == PeerConnectionState.FAILED && liveAt == 0L) finish("fail", "Не получилось соединиться")
@@ -270,8 +320,8 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
             set(Phase.LIVE, "Связь прерывается…")
             down = scope.launch {
                 val from = SystemClock.elapsedRealtime()
-                delay(2500)
-                while (SystemClock.elapsedRealtime() - from < 40_000) { if (caller) runCatching { restart() }; delay(10_000) }
+                delay(800)
+                while (SystemClock.elapsedRealtime() - from < 40_000) { if (caller) runCatching { restart() }; delay(8000) }
                 finish("lost", "Связь оборвалась")
             }
         }
@@ -280,6 +330,11 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     /** Інша мережа посеред розмови: новий обмін починає той, хто дзвонив. */
     private suspend fun restart() {
         val p = pc ?: return
+        if (restarting) return
+        restarting = true
+        try { reoffer(p) } finally { restarting = false }
+    }
+    private suspend fun reoffer(p: PeerConnection) {
         n += 1
         if (p.signalingState() != PeerConnection.SignalingState.STABLE) sdp { p.setLocalDescription(it, SessionDescription(SessionDescription.Type.ROLLBACK, "")) }
         p.restartIce()
@@ -287,16 +342,69 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         Api.post("call/restart", JSONObject().put("id", id).put("n", n).put("offer", offer))
     }
 
+    /** Wi-Fi ↔ мобільний: не чекаємо, поки розмова обірветься, — нову дорогу шукаємо одразу. */
+    private fun follow() {
+        val cm = app.getSystemService(ConnectivityManager::class.java)
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            private var was: Network? = null
+            override fun onAvailable(now: Network) {
+                val moved = was != null && was != now
+                was = now
+                if (moved) scope.launch { relink() }
+            }
+        }
+        if (runCatching { cm.registerDefaultNetworkCallback(cb) }.isSuccess) trash += { cm.unregisterNetworkCallback(cb) }
+    }
+    private suspend fun relink() {
+        Log.i(TAG, "net moved")
+        delay(200)
+        // «Экономно» — своє для мобільного й для Wi-Fi
+        val now = onCellular(app)
+        if (now != cell) { cell = now; eco = Api.eco(now); tellEco(); quality(); changed() }
+        if (caller) runCatching { restart() }.onFailure { Log.w(TAG, "restart", it) }
+    }
+
+    /** Раз на дві секунди: скільки звуку губиться й чия мережа винна — своя видна з того, як ходять запити до сервера. */
+    private var lost0 = 0L
+    private var got0 = 0L
+    private fun listen() {
+        val p = pc ?: return
+        p.getStats { r ->
+            fun num(m: Map<String, Any>, k: String) = (m[k] as? Number)?.toDouble() ?: 0.0
+            val heard = r.statsMap.values.firstOrNull { it.type == "inbound-rtp" && it.members["kind"] == "audio" }?.members ?: return@getStats
+            val rtt = r.statsMap.values.filter { it.type == "candidate-pair" && it.members["nominated"] == true && it.members["state"] == "succeeded" }
+                .maxOfOrNull { num(it.members, "currentRoundTripTime") } ?: 0.0
+            val got = num(heard, "packetsReceived").toLong()
+            val lost = num(heard, "packetsLost").toLong()
+            scope.launch {
+                val g = got - got0
+                val l = (lost - lost0).coerceAtLeast(0)
+                got0 = got; lost0 = lost
+                val bad = link.feed(if (g + l > 0) l.toDouble() / (g + l) else 0.0, rtt, g)
+                val now = if (!bad || held || peerHeld) Link.GOOD else if (ping > 1500) Link.MINE else Link.WEAK
+                if (now == net) return@launch
+                net = now
+                Log.i(TAG, "link $now loss $l/${g + l} rtt $rtt ping $ping")
+                tellNet()
+                changed()
+            }
+        }
+    }
+
     private fun watch() = scope.launch {
         while (phase != Phase.ENDED) {
-            delay(if (liveAt == 0L) 1000 else if (down != null) 2000 else 4000)
-            val r = runCatching { Api.get("call") }.getOrNull() ?: continue
+            delay(if (liveAt == 0L) (if (caller) 500 else 1000) else if (down != null || caller && n != applied) 700 else 4000)
+            val t = SystemClock.elapsedRealtime()
+            val r = runCatching { Api.get("call") }.getOrNull()
+            ping = if (r == null) 9999 else SystemClock.elapsedRealtime() - t
+            if (r == null) continue
             if (phase == Phase.ENDED) return@launch
             val c = r.optJSONObject("call")
             if (c == null || c.optLong("id") != id || c.optString("state") == "end") {
                 finish(null, if (c?.str("reason") == "decline" && caller) "Не может ответить" else "Звонок завершён")
                 return@launch
             }
+            if (phase == Phase.INCOMING) c.str("offer")?.let { offer = it }
             if (phase == Phase.INCOMING && c.optString("state") == "live") { finish(null, "Ответили на другом устройстве"); return@launch }
             try {
                 val ans = c.str("answer")
@@ -350,7 +458,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         dc = d
         d.registerObserver(object : DataChannel.Observer {
             override fun onBufferedAmountChange(l: Long) {}
-            override fun onStateChange() { scope.launch { tellCam(); tellEco(); tellHold(); quality() } }
+            override fun onStateChange() { scope.launch { tellCam(); tellEco(); tellHold(); tellNet(); tellScreen(); quality() } }
             override fun onMessage(b: DataChannel.Buffer) {
                 val a = ByteArray(b.data.remaining()).also { b.data.get(it) }
                 val m = runCatching { JSONObject(String(a)) }.getOrNull() ?: return
@@ -358,6 +466,8 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
                     if (m.has("bye")) finish(null, "Звонок завершён")
                     else if (m.has("cam")) { remoteCam = m.optBoolean("cam"); changed() }
                     if (m.has("hold")) { peerHeld = m.optBoolean("hold"); changed() }
+                    if (m.has("net")) { peerNet = m.optInt("net"); changed() }
+                    if (m.has("screen")) { peerScreen = m.optBoolean("screen"); changed() }
                     if (m.has("eco")) { peerEco = m.optBoolean("eco"); quality(); changed() }
                 }
             }
@@ -369,8 +479,10 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         if (phase == Phase.ENDED) return
         runCatching { dc?.takeIf { it.state() == DataChannel.State.OPEN }?.send(DataChannel.Buffer(ByteBuffer.wrap(m.toString().toByteArray()), false)) }
     }
-    private fun tellCam() = tell(JSONObject().put("cam", camOn && !held).apply { if (video == null) put("none", true) })
+    private fun tellCam() = tell(JSONObject().put("cam", (camOn || sharing) && !held).apply { if (video == null) put("none", true) })
     private fun tellHold() = tell(JSONObject().put("hold", held))
+    private fun tellNet() = tell(JSONObject().put("net", net))
+    private fun tellScreen() = tell(JSONObject().put("screen", sharing))
     private fun tellEco() = tell(JSONObject().put("eco", eco))
 
     fun toggleEco() {
@@ -383,7 +495,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     private fun capture() = if (low) Triple(ECO_W, ECO_H, ECO_FPS) else Triple(W, H, FPS)
     /** Стеля якості для мого відео: розмір кадру з камери й найбільша швидкість відправки. */
     private fun quality() {
-        if (camOn && !held) capture().let { (w, h, fps) -> runCatching { capturer?.changeCaptureFormat(w, h, fps) } }
+        if (camOn && !held && !sharing) capture().let { (w, h, fps) -> runCatching { capturer?.changeCaptureFormat(w, h, fps) } }
         val s = pc?.transceivers?.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }?.sender ?: return
         runCatching {
             val p = s.parameters
@@ -412,6 +524,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         return true
     }
     fun toggleCam() {
+        if (sharing) { unshare(); return }
         if (held) return // камеру повернемо самі, коли звичайний дзвінок скінчиться
         val v = video
         if (v == null) {
@@ -427,6 +540,53 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         tellCam()
         changed()
     }
+    // ── Показати екран
+    /** data — дозвіл, який людина щойно дала Android; далі чекаємо на службу (screenReady). */
+    fun share(data: Intent) {
+        screenAsk = data
+        val i = Intent(app, CallService::class.java).putExtra("screen", true)
+        if (Build.VERSION.SDK_INT >= 26) app.startForegroundService(i) else app.startService(i)
+    }
+    fun screenReady() {
+        val data = screenAsk ?: return
+        screenAsk = null
+        val f = factory ?: return
+        val sender = videoSender() ?: return
+        if (phase != Phase.LIVE || held) return
+        val cap = ScreenCapturerAndroid(data, object : MediaProjection.Callback() {
+            override fun onStop() { scope.launch { unshare() } } // зупинили зі шторки Android
+        })
+        val h = SurfaceTextureHelper.create("screen", egl.eglBaseContext)
+        val src = f.createVideoSource(true)
+        cap.initialize(h, app, src.capturerObserver)
+        val m = app.resources.displayMetrics
+        val k = minOf(1f, SCREEN_MAX / maxOf(m.widthPixels, m.heightPixels))
+        val started = runCatching { cap.startCapture((m.widthPixels * k).toInt() and -2, (m.heightPixels * k).toInt() and -2, SCREEN_FPS) }
+        val track = f.createVideoTrack("s", src)
+        screenStop = {
+            runCatching { cap.stopCapture() }
+            runCatching { sender.setTrack(video, false) }
+            runCatching { cap.dispose(); track.dispose(); src.dispose(); h.dispose() }
+        }
+        if (started.isFailure) { Log.w(TAG, "screen", started.exceptionOrNull()); screenStop?.invoke(); screenStop = null; return }
+        sender.setTrack(track, false)
+        sharing = true
+        if (camOn) runCatching { capturer?.stopCapture() }
+        Log.i(TAG, "screen true")
+        quality(); tellCam(); tellScreen(); changed()
+    }
+    fun unshare() {
+        if (!sharing) return
+        sharing = false
+        screenStop?.invoke()
+        screenStop = null
+        if (camOn && !held) runCatching { capture().let { (w, h, fps) -> capturer?.startCapture(w, h, fps) } }
+        runCatching { app.startService(Intent(app, CallService::class.java)) } // служба більше не про екран
+        Log.i(TAG, "screen false")
+        quality(); tellCam(); tellScreen(); changed()
+    }
+    private fun videoSender() = pc?.transceivers?.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }?.sender
+
     /** Камера з іншого боку: у Samsung їх більше двох, і «наступна» могла б виявитись ширококутною тієї ж сторони. */
     fun flip() {
         val cams = Camera2Enumerator(app)
@@ -436,11 +596,12 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
             override fun onCameraSwitchError(e: String?) {}
         }, other)
     }
-    fun toggleMic() { micOn = !micOn; audio?.setEnabled(micOn && !held); changed() }
+    fun toggleMic() { micOn = !micOn; Log.i(TAG, "mic $micOn"); audio?.setEnabled(micOn && !held); changed() }
     private fun hear() { remoteAudio?.setVolume(if (hushed || held) 0.0 else sound.gain) }
     /** Відповіли на звичайний дзвінок — мовчимо й не знімаємо; поклали там — розмова триває, як була. */
     private fun hold(on: Boolean) {
         if (on == held) return
+        if (on) unshare() // чужий дзвінок на екрані другому не показуємо
         held = on
         Log.i(TAG, "hold $on")
         audio?.setEnabled(micOn && !on)
@@ -482,17 +643,19 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         self.target = null
         fx.voice = null
         current = null
+        sharing = false
         sound.detach()
         set(Phase.ENDED, text)
         app.stopService(Intent(app, CallService::class.java))
         job.cancel()
         // «Поклав трубку» має встигнути вийти каналом
         Handler(app.mainLooper).postDelayed({
+            screenStop?.invoke()
             runCatching { capturer?.stopCapture(); capturer?.dispose() }
             runCatching { pc?.dispose() }
             runCatching { helper?.dispose() }
             trash.asReversed().forEach { runCatching(it) }
-            if (factory != null && CallSession.current == null) sound.stop()
+            if (CallSession.current == null) sound.stop()
         }, 300)
     }
 }
@@ -506,6 +669,8 @@ private const val ECO_W = 640
 private const val ECO_H = 480
 private const val ECO_FPS = 20
 private const val ECO_BPS = 500_000
+private const val SCREEN_MAX = 1280f
+private const val SCREEN_FPS = 15
 
 /** Мобільний інтернет без Wi-Fi — тоді «Экономно» з першої секунди. */
 private fun onCellular(ctx: Context): Boolean = runCatching {

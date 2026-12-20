@@ -36,6 +36,7 @@ class Sound(private val ctx: Context, private var loud: Boolean) {
     private val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val main = Handler(Looper.getMainLooper())
     private var on = false
+    private var used = false // вхідний, на який не відповіли, звук телефона не чіпав
     private var chosen: Route? = null
     private var sco = false
     var have: Set<Route> = setOf(Route.EAR, Route.SPEAKER); private set
@@ -64,6 +65,7 @@ class Sound(private val ctx: Context, private var loud: Boolean) {
 
     fun start() {
         on = true
+        used = true
         have = devices().keys
         resume()
         am.registerAudioDeviceCallback(plug, main)
@@ -174,6 +176,7 @@ class Sound(private val ctx: Context, private var loud: Boolean) {
 
     @Suppress("DEPRECATION")
     fun stop() {
+        if (!used) return
         was[route]?.let { runCatching { am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, it, 0) } }
         if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice() else {
             am.isSpeakerphoneOn = false

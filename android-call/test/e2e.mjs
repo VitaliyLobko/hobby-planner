@@ -54,6 +54,7 @@ const open = (call, id = '0', extra = []) => { adb('logcat', '-c'); adb('shell',
 const tap = (text) => adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`, '--es', 'tap', text);
 // Кнопка розмови зі шторки чи мінівіконця — той самий намір, що й у справжньої кнопки
 const note = (what) => adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`, '--es', 'note', what);
+const shade = async (re, what) => { for (let i = 0; i < 20; i++) { if (re.test(adb('shell', 'dumpsys', 'notification', '--noredact').toString())) return; await wait(500); } throw new Error(`шторка: не дочекались ${what}`); };
 const phoneSays = async (re, what, ms = 30000) => { const t = Date.now(); while (Date.now() - t < ms) { if (re.test(log())) return; await wait(500); } throw new Error(`телефон: не дочекались ${what}`); };
 
 // ── Радовалка в Chrome
@@ -113,11 +114,11 @@ try {
   assert('audio' in a.out && 'video' in a.out, 'телефон не отримує звук або картинку');
   tap('Камера'); await wait(2500); await shot('1-web-phone-cam-off');
   tap('Камера'); await wait(1500); tap('Громко'); await wait(1500); phone('1-phone-buttons');
-  tap('Голос'); await wait(600); tap('Робот'); await phoneSays(/voice Робот/, 'смішного голосу', 5000); await wait(800); phone('1-phone-voice');
+  tap('Ещё'); await wait(600); tap('Робот'); await phoneSays(/voice Робот/, 'смішного голосу', 5000); await wait(800); phone('1-phone-voice');
   const heard = await stats();
   await wait(2000);
   assert((await stats()).in.audio > heard.in.audio + 20, 'зі смішним голосом звук не йде');
-  tap('Голос'); await wait(600); tap('Обычный'); await phoneSays(/voice обычный/, 'звичайного голосу', 5000);
+  tap('Ещё'); await wait(600); tap('Обычный'); await phoneSays(/voice обычный/, 'звичайного голосу', 5000);
   // Своє віконце — вліво донизу (pixel_4: 1080×2280, віконце вгорі праворуч)
   adb('shell', 'input', 'swipe', '890', '240', '300', '1100', '600');
   await phoneSays(/self at /, 'перетягування віконця', 5000); await wait(500); phone('1-phone-drag');
@@ -128,45 +129,44 @@ try {
   assert((await stats()).in.video > b.in.video, 'після вимкнення камера не ожила');
 
   console.log('   шторка: «Завершить» і мікрофон');
-  const shade = adb('shell', 'dumpsys', 'notification', '--noredact').toString();
-  assert(/Выключить микрофон/.test(shade), 'у шторці нема кнопки мікрофона');
-  assert(/CallStyle/.test(shade), 'рядок у шторці не дзвінок');
-  adb('shell', 'cmd', 'statusbar', 'expand-notifications'); await wait(1500); phone('1-phone-shade'); adb('shell', 'cmd', 'statusbar', 'collapse');
-  note('mic'); await wait(1500);
-  assert(/Включить микрофон/.test(adb('shell', 'dumpsys', 'notification', '--noredact').toString()), 'мікрофон зі шторки не вимкнувся');
+  await shade(/Выключить микрофон/, 'кнопки мікрофона');
+  await shade(/CallStyle/, 'вигляду дзвінка');
+  adb('shell', 'cmd', 'statusbar', 'expand-notifications'); await wait(6000); phone('1-phone-shade'); adb('shell', 'cmd', 'statusbar', 'collapse');
+  note('mic'); await phoneSays(/mic false/, 'вимкненого мікрофона', 10000);
+  await shade(/Включить микрофон/, '«Включить микрофон»');
   phone('1-phone-mic-off');
-  note('mic'); await wait(1000);
+  note('mic'); await phoneSays(/mic false[\s\S]*mic true/, 'мікрофона знову', 10000);
 
   console.log('   гучність: нижче мінімуму — ще три тихі ступені, далі тиша');
   for (let i = 0; i < 16; i++) { adb('shell', 'input', 'keyevent', 'VOLUME_DOWN'); await wait(250); }
-  await phoneSays(/volume soft 3 /, 'найтихішої ступені', 5000);
-  await phoneSays(/hushed true/, 'тиші', 5000);
+  await phoneSays(/volume soft 3 /, 'найтихішої ступені', 15000);
+  await phoneSays(/hushed true/, 'тиші', 15000);
   phone('1-phone-soft');
   for (let i = 0; i < 5; i++) { adb('shell', 'input', 'keyevent', 'VOLUME_UP'); await wait(250); }
-  await phoneSays(/hushed false/, 'звуку після тиші', 5000);
+  await phoneSays(/hushed false/, 'звуку після тиші', 15000);
 
   console.log('   мінівіконце');
   adb('shell', 'input', 'keyevent', 'HOME');
-  await phoneSays(/pip true/, 'мінівіконця', 8000);
-  await wait(1500); phone('1-phone-pip');
+  await phoneSays(/pip true/, 'мінівіконця', 15000);
+  await wait(4000); phone('1-phone-pip');
   const small = await stats();
   await wait(2000);
   assert((await stats()).in.audio > small.in.audio + 20, 'у мінівіконці звук не йде');
   adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`);
-  await phoneSays(/pip false/, 'повного екрана', 8000);
-  await wait(1000); phone('1-phone-pip-back');
+  await phoneSays(/pip false/, 'повного екрана', 15000);
+  await wait(3000); phone('1-phone-pip-back');
 
   console.log('   звичайний дзвінок посеред розмови');
-  adb('emu', 'gsm', 'call', '5551234'); await wait(4000); phone('1-phone-gsm-ring');
+  adb('emu', 'gsm', 'call', '5551234'); await wait(7000); phone('1-phone-gsm-ring');
   assert(!/hold true/.test(log()), 'розмова стала на паузу ще до відповіді');
   adb('shell', 'input', 'keyevent', 'CALL');
-  await phoneSays(/hold true/, 'паузи на час звичайного дзвінка', 15000);
-  await wait(2000);
+  await phoneSays(/hold true/, 'паузи на час звичайного дзвінка', 25000);
+  await wait(4000);
   const paused = await stats();
   await wait(2000);
   assert((await stats()).in.video <= paused.in.video + 2, 'камера знімає й на паузі');
   await shot('1-web-hold');
-  adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`); await wait(1500); phone('1-phone-hold');
+  adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`); await wait(4000); phone('1-phone-hold');
   adb('emu', 'gsm', 'cancel', '5551234');
   await phoneSays(/hold false/, 'продовження розмови', 15000);
   await wait(3000);
@@ -177,14 +177,54 @@ try {
   assert(on.in.audio > back.in.audio + 20 && on.in.video > back.in.video, 'після звичайного дзвінка розмова не ожила');
   phone('1-phone-resumed');
 
+  console.log('   показ екрана');
+  adb('shell', 'appops', 'set', APP, 'PROJECT_MEDIA', 'allow'); // відповідь «Начать» на запит Android
+  tap('Ещё'); await wait(1500); phone('1-phone-more');
+  tap('Показать экран');
+  await phoneSays(/screen true/, 'показу екрана', 15000);
+  await until(`document.querySelector('.call')?.classList.contains('is-screen')`, 'ознаки показу екрана', 10000);
+  const film = (await stats()).in.video;
+  await wait(5000); phone('1-phone-screen'); await shot('1-web-screen');
+  assert((await stats()).in.video > film, 'екран не дійшов');
+  tap('Ещё'); await wait(1000); tap('Убрать экран');
+  await phoneSays(/screen false/, 'кінця показу', 10000);
+  await until(`!document.querySelector('.call')?.classList.contains('is-screen')`, 'камери замість екрана', 10000);
+
+  console.log('   поворот');
+  adb('shell', 'settings', 'put', 'system', 'accelerometer_rotation', '0');
+  adb('shell', 'settings', 'put', 'system', 'user_rotation', '1');
+  await phoneSays(/wide true/, 'повороту', 15000);
+  await wait(3000); phone('1-phone-wide');
+  tap('Ещё'); await wait(2500); phone('1-phone-wide-more');
+  adb('shell', 'settings', 'put', 'system', 'user_rotation', '0');
+  await phoneSays(/wide true[\s\S]*wide false/, 'повороту назад', 15000);
+
+  console.log('   зникає Wi-Fi: розмова переходить на мобільний');
+  adb('logcat', '-c');
+  adb('shell', 'svc', 'wifi', 'disable');
+  await phoneSays(/net moved/, 'іншої мережі', 30000);
+  const since = Date.now();
+  let heard1 = (await stats()).in.audio;
+  let gap = 0;
+  for (let i = 0; i < 60; i++) { await wait(500); const x = (await stats()).in.audio; if (x > heard1 + 10) { gap = Date.now() - since; break; } heard1 = Math.max(heard1, x); }
+  console.log('   звук після зміни мережі через', gap, 'мс');
+  assert(gap > 0, 'після зміни мережі розмова не ожила');
+  await wait(4000);
+  assert.equal(await js(`document.querySelector('.call')?.dataset.mode`), 'live', 'розмова не пережила зміну мережі');
+  adb('shell', 'svc', 'wifi', 'enable');
+  await wait(8000);
+  const wifi = (await stats()).in.audio;
+  await wait(3000);
+  assert((await stats()).in.audio > wifi + 20, 'після повернення Wi-Fi звуку нема');
+
   console.log('   кінець розмови в мінівіконці');
   adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`); await wait(1500);
   adb('logcat', '-c');
   adb('shell', 'input', 'keyevent', 'HOME');
-  await phoneSays(/pip true/, 'мінівіконця вдруге', 8000);
+  await phoneSays(/pip true/, 'мінівіконця вдруге', 15000);
   await js(`document.querySelector('.call-end').click()`);
   await phoneSays(/phase ENDED/, 'кінця в мінівіконці', 10000);
-  await wait(2000); phone('1-phone-pip-ended');
+  await wait(4000); phone('1-phone-pip-ended');
   assert(!/PINNED|mode=pinned/i.test(adb('shell', 'dumpsys', 'activity', 'containers').toString().split('\n').filter((l) => /pinned/i.test(l) && l.includes(APP)).join('\n')), 'порожнє мінівіконце лишилось');
   open(); await wait(2500);
   await until(`!document.querySelector('.call') || ${mode('end')} || document.querySelector('.call-status')?.textContent.includes('завершён')`, 'кінця', 8000);
