@@ -193,6 +193,8 @@ try {
   await wait(4000);
   adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`);
   await phoneSays(/pip false/, 'повного екрана після ігор', 15000);
+  // Закрити Chrome посеред анімації розгортання — те саме вікно без фокусу, що й вище; спершу дочекатись кінця
+  await wait(3000);
   // Chrome емулятора (перший запуск) лишається жити й забирає процесор у й так повільного емулятора — прибрати
   adb('shell', 'am', 'force-stop', 'com.android.chrome');
   await wait(2000);
@@ -200,6 +202,10 @@ try {
   console.log('   звичайний дзвінок посеред розмови');
   adb('emu', 'gsm', 'call', '5551234'); await wait(7000); phone('1-phone-gsm-ring');
   assert(!/hold true/.test(log()), 'розмова стала на паузу ще до відповіді');
+  // Кнопку шлемо лише вікну з фокусом: без нього Android за 5 с оголошує «не відповідає» — краще впасти з поясненням
+  let focus = '';
+  for (let i = 0; i < 20 && !/mCurrentFocus=Window\{/.test(focus); i++) { focus = adb('shell', 'dumpsys', 'window', 'windows').toString().split('\n').find((l) => /mCurrentFocus=/.test(l)) || ''; if (!/mCurrentFocus=Window\{/.test(focus)) await wait(500); }
+  assert(/mCurrentFocus=Window\{/.test(focus), `жодне вікно не у фокусі перед відповіддю на дзвінок: ${focus.trim()}`);
   adb('shell', 'input', 'keyevent', 'CALL');
   await phoneSays(/hold true/, 'паузи на час звичайного дзвінка', 25000);
   await wait(4000);
