@@ -258,6 +258,21 @@ try {
   const d = await stats();
   phone('2-phone-cam'); await shot('2-web-cam');
   assert(d.in.video > 10, 'камера посеред голосового не дійшла');
+
+  console.log('   зникає Wi-Fi у того, кому дзвонили: Радовалка переподключається одразу, не чекаючи обриву');
+  adb('logcat', '-c');
+  adb('shell', 'svc', 'wifi', 'disable');
+  await phoneSays(/net moved/, 'іншої мережі', 30000);
+  const since2 = Date.now();
+  await until(`window.radovalkaCall?.c.n >= 1`, 'нового обміну від Радовалки', 15000);
+  let heard2 = (await stats()).in.audio;
+  let gap2 = 0;
+  for (let i = 0; i < 60; i++) { await wait(500); const x = (await stats()).in.audio; if (x > heard2 + 10) { gap2 = Date.now() - since2; break; } heard2 = Math.max(heard2, x); }
+  console.log('   звук після зміни мережі в того, кому дзвонили, через', gap2, 'мс');
+  assert(gap2 > 0, 'після зміни мережі в того, кому дзвонили, розмова не ожила');
+  assert.equal(await js(mode('live')), true, 'розмова не пережила зміну мережі');
+  adb('shell', 'svc', 'wifi', 'enable');
+  await wait(8000);
   note('hang');
   await phoneSays(/phase ENDED/, 'кінця', 10000);
   await until(`!document.querySelector('.call') || ${mode('end')} || document.querySelector('.call-status')?.textContent.includes('завершён')`, 'кінця після «Завершить» у шторці', 8000);

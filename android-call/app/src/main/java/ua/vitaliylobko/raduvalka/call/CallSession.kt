@@ -126,6 +126,8 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     private var offer = ring?.str("offer") // опис того, хто дзвонить: міг ще не доїхати
     private var prep: Deferred<Boolean>? = null
     private var restarting = false
+    private var kickAt = 0L
+    private var kickSeen = 0L
     private var ping = 0L // скільки мс ходить запит до сервера; без відповіді — 9999
     private val link = Link()
     private var net = Link.GOOD
@@ -327,7 +329,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         }
     }
 
-    /** Інша мережа посеред розмови: новий обмін починає той, хто дзвонив. */
+    /** Інша мережа посеред розмови (своя чи в другого): новий обмін починає той, хто дзвонив. */
     private suspend fun restart() {
         val p = pc ?: return
         if (restarting) return
@@ -362,6 +364,20 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         val now = onCellular(app)
         if (now != cell) { cell = now; eco = Api.eco(now); tellEco(); quality(); changed() }
         if (caller) runCatching { restart() }.onFailure { Log.w(TAG, "restart", it) }
+        else {
+            // Новий обмін починає той, хто дзвонив: сказати йому одразу — каналом, якщо ще живий, і через сервер
+            tell(JSONObject().put("kick", true))
+            runCatching { Api.post("call/kick", JSONObject().put("id", id)) }.onFailure { Log.w(TAG, "kick", it) }
+        }
+    }
+    /** У другого змінилась мережа: нову дорогу шукаємо одразу, не чекаючи обриву. */
+    private fun kicked() {
+        if (!caller || liveAt == 0L || phase == Phase.ENDED) return
+        val t = SystemClock.elapsedRealtime()
+        if (t - kickAt < 3000) return
+        kickAt = t
+        Log.i(TAG, "peer net moved")
+        scope.launch { runCatching { restart() }.onFailure { Log.w(TAG, "restart", it) } }
     }
 
     /** Раз на дві секунди: скільки звуку губиться й чия мережа винна — своя видна з того, як ходять запити до сервера. */
@@ -414,6 +430,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
                     connectLimit()
                     guard("Не получилось соединиться") { remoteDesc(ans) }
                 }
+                c.optLong("kick").takeIf { caller && it > kickSeen }?.let { kickSeen = it; kicked() }
                 c.optJSONObject("reanswer")?.takeIf { caller && it.optInt("n") == n && applied != n }?.let { applied = n; remoteDesc(it.getString("sdp")) }
                 c.optJSONObject("reoffer")?.takeIf { !caller && liveAt != 0L && it.optInt("n") > handled }?.let {
                     handled = it.optInt("n")
@@ -469,6 +486,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
                     if (m.has("net")) { peerNet = m.optInt("net"); changed() }
                     if (m.has("screen")) { peerScreen = m.optBoolean("screen"); changed() }
                     if (m.has("eco")) { peerEco = m.optBoolean("eco"); quality(); changed() }
+                    if (m.optBoolean("kick")) kicked()
                 }
             }
         })
