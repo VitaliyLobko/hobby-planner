@@ -129,6 +129,21 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     private var kickAt = 0L
     private var kickSeen = 0L
     private var gameSeen = 0L
+    // Слабкий звʼязок: моє відео не шлеться, весь канал — голосу (vpaused); у другого так само (peerVpaused)
+    var vpaused = false; private set
+    var peerVpaused = false; private set
+    private var goodRun = 0
+    // Журнал розмови (call/log наприкінці): обриви, переподключення, втрати, мережі
+    private var drops = 0
+    private var downAt = 0L
+    private var downMs = 0L
+    private var restarts = 0
+    private var lossMax = 0.0
+    private var rttMax = 0.0
+    private var relay = false
+    private val nets = mutableListOf<String>()
+    private var vpauseAt = 0L
+    private var vpauseMs = 0L
     private var gameAt = 0L
     private var game: JSONObject? = null
     /** Другий обрав гру посеред розмови: «Зовёт: Четыре в ряд»; живе дві хвилини або до «Играть». */
@@ -139,7 +154,13 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     private val link = Link()
     private var net = Link.GOOD
     private var peerNet = Link.GOOD
-    val weak get() = Link.say(net, peerNet, if (Api.partner == "vin") "него" else "неё")
+    val weak get(): String? {
+        val w = Link.say(net, peerNet, if (Api.partner == "vin") "него" else "неё")
+        val paused = vpaused || peerVpaused
+        return if (w != null && paused) "$w · видео на паузе" else w ?: if (paused) "Видео на паузе: слабая связь" else null
+    }
+    /** Відео другого видно: камера в нього ввімкнена й не стоїть на паузі через слабкий звʼязок. */
+    val remoteVideo get() = remoteCam && !peerVpaused
     /** Замість камери йде екран телефона. */
     var sharing = false; private set
     var peerScreen = false; private set
@@ -316,35 +337,50 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         Log.i(TAG, "connection $s")
         if (s == PeerConnectionState.CONNECTED) {
             down?.cancel(); down = null
+            if (downAt != 0L) { downMs += SystemClock.elapsedRealtime() - downAt; downAt = 0L }
             if (liveAt == 0L) {
                 liveAt = SystemClock.elapsedRealtime()
                 sound.turn() // запуск звуку міг скинути вибір динаміка
                 scope.launch { while (true) { delay(20_000); runCatching { Api.post("call/beat", JSONObject().put("id", id)) } } }
                 scope.launch { while (true) { delay(2000); listen() } }
                 follow()
+                nets += if (cell) "cell" else "wifi"
             }
             set(Phase.LIVE, "")
         } else if (s == PeerConnectionState.FAILED && liveAt == 0L) finish("fail", "Не получилось соединиться")
         else if ((s == PeerConnectionState.DISCONNECTED || s == PeerConnectionState.FAILED) && liveAt != 0L && down == null) {
             set(Phase.LIVE, "Связь прерывается…")
+            drops += 1
+            downAt = SystemClock.elapsedRealtime()
+            // Спроба за спробою: нова — щойно попередня скінчилась (відповідь прийшла й зʼєднання не ожило, або відповіді нема),
+            // а не за годинником — інакше на повільному звʼязку нова перебиває недороблену стару
             down = scope.launch {
                 val from = SystemClock.elapsedRealtime()
                 delay(800)
-                while (SystemClock.elapsedRealtime() - from < 40_000) { if (caller) runCatching { restart() }; delay(8000) }
+                while (SystemClock.elapsedRealtime() - from < 40_000) {
+                    if (caller) {
+                        val sent = runCatching { restart() }.getOrDefault(false)
+                        val t = SystemClock.elapsedRealtime()
+                        while (sent && applied != n && SystemClock.elapsedRealtime() - t < 6000) delay(200)
+                        delay(if (!sent) 2000 else if (applied == n) 4000 else 0)
+                    } else { nudge(); delay(4000) }
+                }
                 finish("lost", "Связь оборвалась")
             }
         }
     }
 
     /** Інша мережа посеред розмови (своя чи в другого): новий обмін починає той, хто дзвонив. */
-    private suspend fun restart() {
-        val p = pc ?: return
-        if (restarting) return
+    private suspend fun restart(): Boolean {
+        val p = pc ?: return false
+        if (restarting) return false
         restarting = true
         try { reoffer(p) } finally { restarting = false }
+        return true
     }
     private suspend fun reoffer(p: PeerConnection) {
         n += 1
+        restarts += 1
         if (p.signalingState() != PeerConnection.SignalingState.STABLE) sdp { p.setLocalDescription(it, SessionDescription(SessionDescription.Type.ROLLBACK, "")) }
         p.restartIce()
         val offer = describe { p.createOffer(it, MediaConstraints()) }
@@ -370,21 +406,41 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         // «Экономно» — своє для мобільного й для Wi-Fi
         val now = onCellular(app)
         if (now != cell) { cell = now; eco = Api.eco(now); tellEco(); quality(); changed() }
-        if (caller) runCatching { restart() }.onFailure { Log.w(TAG, "restart", it) }
-        else {
-            // Новий обмін починає той, хто дзвонив: сказати йому одразу — каналом, якщо ще живий, і через сервер
-            tell(JSONObject().put("kick", true))
-            runCatching { Api.post("call/kick", JSONObject().put("id", id)) }.onFailure { Log.w(TAG, "kick", it) }
-        }
+        nets += if (now) "cell" else "wifi"
+        if (caller) runCatching { restart() }.onFailure { Log.w(TAG, "restart", it) } else nudge()
+    }
+    /** Новий обмін починає той, хто дзвонив: сказати йому одразу — каналом, якщо ще живий, і через сервер. */
+    private suspend fun nudge() {
+        tell(JSONObject().put("kick", true))
+        runCatching { Api.post("call/kick", JSONObject().put("id", id)) }.onFailure { Log.w(TAG, "kick", it) }
     }
     /** У другого змінилась мережа: нову дорогу шукаємо одразу, не чекаючи обриву. */
     private fun kicked() {
-        if (!caller || liveAt == 0L || phase == Phase.ENDED) return
+        if (!caller || liveAt == 0L || phase == Phase.ENDED || down != null) return // обірвалось — спроби вже йдуть
         val t = SystemClock.elapsedRealtime()
         if (t - kickAt < 3000) return
         kickAt = t
         Log.i(TAG, "peer net moved")
         scope.launch { runCatching { restart() }.onFailure { Log.w(TAG, "restart", it) } }
+    }
+
+    /** Другий погано приймає або в мене самого погана мережа — моє відео на паузу, весь канал голосу; 10 с добре — назад. */
+    private fun autoVideo() {
+        val bad = peerNet != Link.GOOD || net == Link.MINE
+        goodRun = if (bad) 0 else goodRun + 1
+        val want = if (bad) true else if (goodRun >= 5) false else vpaused
+        if (want == vpaused) return
+        vpaused = want
+        val t = SystemClock.elapsedRealtime()
+        if (want) vpauseAt = t else { vpauseMs += t - vpauseAt; vpauseAt = 0L }
+        videoActive()
+        tell(JSONObject().put("vpause", vpaused))
+        Log.i(TAG, "video pause $vpaused")
+        changed()
+    }
+    private fun videoActive() {
+        val s = pc?.transceivers?.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }?.sender ?: return
+        runCatching { val p = s.parameters; p.encodings.forEach { it.active = !vpaused }; s.setParameters(p) }
     }
 
     /** Раз на дві секунди: скільки звуку губиться й чия мережа винна — своя видна з того, як ходять запити до сервера. */
@@ -399,17 +455,26 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
                 .maxOfOrNull { num(it.members, "currentRoundTripTime") } ?: 0.0
             val got = num(heard, "packetsReceived").toLong()
             val lost = num(heard, "packetsLost").toLong()
+            // Розмова йде через ретранслятор (TURN): хоч один бік — relay
+            val pair = r.statsMap.values.firstOrNull { it.type == "candidate-pair" && it.members["nominated"] == true && it.members["state"] == "succeeded" }
+            val viaRelay = pair != null && listOf("localCandidateId", "remoteCandidateId")
+                .any { k -> (pair.members[k] as? String)?.let { r.statsMap[it] }?.members?.get("candidateType") == "relay" }
             scope.launch {
                 val g = got - got0
                 val l = (lost - lost0).coerceAtLeast(0)
                 got0 = got; lost0 = lost
+                if (viaRelay) relay = true
+                if (g + l >= 20) lossMax = maxOf(lossMax, l.toDouble() / (g + l))
+                rttMax = maxOf(rttMax, rtt)
                 val bad = link.feed(if (g + l > 0) l.toDouble() / (g + l) else 0.0, rtt, g)
                 val now = if (!bad || held || peerHeld) Link.GOOD else if (ping > 1500) Link.MINE else Link.WEAK
-                if (now == net) return@launch
-                net = now
-                Log.i(TAG, "link $now loss $l/${g + l} rtt $rtt ping $ping")
-                tellNet()
-                changed()
+                if (now != net) {
+                    net = now
+                    Log.i(TAG, "link $now loss $l/${g + l} rtt $rtt ping $ping")
+                    tellNet()
+                    changed()
+                }
+                autoVideo()
             }
         }
     }
@@ -487,7 +552,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         dc = d
         d.registerObserver(object : DataChannel.Observer {
             override fun onBufferedAmountChange(l: Long) {}
-            override fun onStateChange() { scope.launch { tellCam(); tellEco(); tellHold(); tellNet(); tellScreen(); quality() } }
+            override fun onStateChange() { scope.launch { tellCam(); tellEco(); tellHold(); tellNet(); tellScreen(); tell(JSONObject().put("vpause", vpaused)); quality() } }
             override fun onMessage(b: DataChannel.Buffer) {
                 val a = ByteArray(b.data.remaining()).also { b.data.get(it) }
                 val m = runCatching { JSONObject(String(a)) }.getOrNull() ?: return
@@ -499,6 +564,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
                     if (m.has("screen")) { peerScreen = m.optBoolean("screen"); changed() }
                     if (m.has("eco")) { peerEco = m.optBoolean("eco"); quality(); changed() }
                     if (m.optBoolean("kick")) kicked()
+                    if (m.has("vpause")) { peerVpaused = m.optBoolean("vpause"); changed() }
                 }
             }
         })
@@ -666,9 +732,24 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         after.launch { repeat(3) { if (runCatching { Api.post("call/end", b) }.isSuccess) return@launch; delay(1500) } }
     }
 
+    /** Що було зі звʼязком за розмову — у «⚙️ Техническое» Радовалки, щоб чинити за фактами. */
+    private fun tellLog(reason: String) {
+        if (liveAt == 0L || id == 0L) return
+        val t = SystemClock.elapsedRealtime()
+        val down = downMs + if (downAt != 0L) t - downAt else 0L
+        val paused = vpauseMs + if (vpauseAt != 0L) t - vpauseAt else 0L
+        val b = JSONObject().put("id", id).put("role", if (caller) "caller" else "callee").put("reason", reason)
+            .put("dur", (t - liveAt) / 1000).put("drops", drops).put("down", down / 1000).put("restarts", restarts)
+            .put("loss", Math.round(lossMax * 100)).put("rtt", Math.round(rttMax * 1000)).put("relay", relay)
+            .put("nets", nets.fold(listOf<String>()) { a, x -> if (a.lastOrNull() == x) a else a + x }.takeLast(8).joinToString(">"))
+            .put("vpause", paused / 1000).put("video", !voice).put("app", BuildConfig.VERSION_NAME)
+        after.launch { repeat(3) { if (runCatching { Api.post("call/log", b) }.isSuccess) return@launch; delay(3000) } }
+    }
+
     private fun finish(reason: String?, text: String) {
         if (phase == Phase.ENDED) return
         if (reason != null) { tell(JSONObject().put("bye", 1)); tellEnd(reason) }
+        tellLog(reason ?: "peer")
         remote.target = null
         self.target = null
         fx.voice = null

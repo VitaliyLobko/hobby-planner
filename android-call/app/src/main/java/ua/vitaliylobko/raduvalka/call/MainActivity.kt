@@ -553,7 +553,7 @@ class MainActivity : Activity() {
                 .let { "%d:%02d".format(it / 60, it % 60) + if (c.hushed) " · звук выключен" else if (c.sharing) " · показываешь экран" else "" }
             else -> c.status
         }
-        val video = p == Phase.LIVE && c.remoteCam
+        val video = p == Phase.LIVE && c.remoteVideo
         // Крутиться лише відеорозмова, і то якщо в телефоні дозволений поворот
         val turn = if (video) ActivityInfo.SCREEN_ORIENTATION_USER else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         if (!pip && requestedOrientation != turn) requestedOrientation = turn
