@@ -397,6 +397,17 @@ class MainActivity : Activity() {
         pip = on
         touch()
         draw()
+        if (!on) listOf(1500L, 4000L).forEach { window.decorView.postDelayed(::refocus, it) }
+    }
+
+    // Android 12: меню мінівіконця іноді забирає фокус уже після розгортання й зникає разом із ним —
+    // фокуса ні в кого, кнопки (гучність, «Назад») — у нікуди й ANR. Перемкнути «не фокусне» туди й назад:
+    // система заново роздає фокус і віддає його Звонилці
+    private fun refocus() {
+        if (isFinishing || isInPictureInPictureMode || hasWindowFocus()) return
+        Log.i(TAG, "refocus")
+        window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        window.decorView.postDelayed({ window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) }, 150)
     }
 
     override fun onRequestPermissionsResult(c: Int, p: Array<String>, r: IntArray) {

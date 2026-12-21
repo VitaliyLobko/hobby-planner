@@ -68,12 +68,16 @@ const shade = async (re, what) => { for (let i = 0; i < 20; i++) { if (re.test(a
 // Фокус за самим InputDispatcher (не за WindowManager): кому підуть кнопки. Не наш — зберегти журнал фокусу з причинами й упасти тут
 const focusDump = () => { const t = adbRaw('shell', 'dumpsys', 'input').toString(); const i = t.indexOf('FocusedApplications:'); return i < 0 ? '' : t.slice(i, i + 900); };
 const focusOk = async (where) => {
+  // Меню мінівіконця може вкрасти фокус через ~0,2 с після розгортання, а Звонилка повертає його за ~1,7 с:
+  // судимо лише фокус, що протримався три проби поспіль після 2 с
   let d = '';
-  for (let i = 0; i < 16; i++) {
+  await wait(2000);
+  for (let i = 0, ok = 0; i < 16; i++) {
     d = focusDump();
     if (!d) { console.log('   фокус: dumpsys input без FocusedApplications'); return; }
     const w = d.slice(d.indexOf('FocusedWindows:'), d.indexOf('FocusedWindows:') + 300);
-    if (/raduvalka\.call/.test(w)) return;
+    ok = /raduvalka\.call/.test(w) ? ok + 1 : 0;
+    if (ok === 3) { if (/refocus/.test(log())) console.log(`   фокус: ${where} — Звонилка повернула собі фокус (refocus)`); return; }
     await wait(500);
   }
   let ev = '';
