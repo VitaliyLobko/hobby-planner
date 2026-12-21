@@ -140,7 +140,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     private var restarts = 0
     private var lossMax = 0.0
     private var rttMax = 0.0
-    private var relay = false
+    private var viaTurn = false
     private val nets = mutableListOf<String>()
     private var vpauseAt = 0L
     private var vpauseMs = 0L
@@ -463,7 +463,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
                 val g = got - got0
                 val l = (lost - lost0).coerceAtLeast(0)
                 got0 = got; lost0 = lost
-                if (viaRelay) relay = true
+                if (viaRelay) viaTurn = true
                 if (g + l >= 20) lossMax = maxOf(lossMax, l.toDouble() / (g + l))
                 rttMax = maxOf(rttMax, rtt)
                 val bad = link.feed(if (g + l > 0) l.toDouble() / (g + l) else 0.0, rtt, g)
@@ -740,7 +740,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         val paused = vpauseMs + if (vpauseAt != 0L) t - vpauseAt else 0L
         val b = JSONObject().put("id", id).put("role", if (caller) "caller" else "callee").put("reason", reason)
             .put("dur", (t - liveAt) / 1000).put("drops", drops).put("down", down / 1000).put("restarts", restarts)
-            .put("loss", Math.round(lossMax * 100)).put("rtt", Math.round(rttMax * 1000)).put("relay", relay)
+            .put("loss", Math.round(lossMax * 100)).put("rtt", Math.round(rttMax * 1000)).put("relay", viaTurn)
             .put("nets", nets.fold(listOf<String>()) { a, x -> if (a.lastOrNull() == x) a else a + x }.takeLast(8).joinToString(">"))
             .put("vpause", paused / 1000).put("video", !voice).put("app", BuildConfig.VERSION_NAME)
         after.launch { repeat(3) { if (runCatching { Api.post("call/log", b) }.isSuccess) return@launch; delay(3000) } }
