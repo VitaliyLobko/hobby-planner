@@ -182,6 +182,8 @@ try {
   await phoneSays(/pip true/, 'мінівіконця з іграми', 15000);
   adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`);
   await phoneSays(/pip false/, 'повного екрана після ігор', 15000);
+  // Chrome емулятора (перший запуск) лишається жити й забирає процесор у й так повільного емулятора — прибрати
+  adb('shell', 'am', 'force-stop', 'com.android.chrome');
   await wait(2000);
 
   console.log('   звичайний дзвінок посеред розмови');
@@ -582,6 +584,8 @@ try {
 } finally {
   console.log(log().split('\n').slice(-60).join('\n'));
   writeFileSync(`${OUT}/logcat.txt`, adb('logcat', '-d'));
+  // Застосунок «не відповідав» — де саме стояв головний потік
+  try { writeFileSync(`${OUT}/anr.txt`, adb('shell', 'dumpsys', 'dropbox', '--print', 'data_app_anr')); } catch { /* нема */ }
   chrome.kill();
   process.exit(failed ? 1 : 0);
 }
