@@ -105,8 +105,13 @@ class Push : PushService() {
 
     private fun show(n: JSONObject) {
         val tag = n.str("tag") ?: "radovalka"
+        // Посеред розмови — як у WhatsApp: у шторку без звуку й вібрації, а в розмову тихий сигнал. SOS і «Звоночек» — як завжди
+        val talk = CallSession.current?.takeIf { it.phase == CallSession.Phase.LIVE }
+        val loud = n.optBoolean("urgent") || n.optBoolean("buzz") || Regex("^(sos|test)").containsMatchIn(tag)
+        val hush = talk != null && !loud
+        if (hush && !n.optBoolean("silent")) { talk?.sound?.chime(); Log.i(TAG, "push quiet in call $tag") }
         val channel = when {
-            n.optBoolean("silent") -> "quiet"
+            n.optBoolean("silent") || hush -> "quiet"
             n.optBoolean("urgent") -> "urgent"
             n.optBoolean("buzz") -> "buzz"
             Regex("^(duel|same|hot|gwish)").containsMatchIn(tag) -> "game"

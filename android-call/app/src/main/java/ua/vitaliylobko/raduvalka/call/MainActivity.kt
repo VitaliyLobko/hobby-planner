@@ -16,6 +16,8 @@ import android.app.PictureInPictureParams
 import android.app.RemoteAction
 import android.content.ClipboardManager
 import android.content.Context
+import android.annotation.SuppressLint
+import android.net.Uri
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -31,6 +33,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.provider.Settings
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -108,6 +111,7 @@ class MainActivity : Activity() {
     private var answerId = 0L // цей дзвінок уже прийняли в Радовалці
     private var goBack = false // прийшли з Радовалки — після дзвінка назад до неї
     private lateinit var placeStop: View
+    private lateinit var awake: View
     private var placeAsk: Intent? = null // «Место» з Радовалки чекає дозволу на місце
     private var placeSeen = 0L
     private var stormy = false // у другого гроза «⛈️ Злюсь»: дзвінок не пройде
@@ -245,7 +249,8 @@ class MainActivity : Activity() {
         starters = row(round(R.drawable.phone, "Позвонить", GREEN, 76) { dial(true) }, round(R.drawable.ic_cam, "Видеозвонок", GREEN, 76) { dial(false) })
         connect = pill("Вставить ссылку Радовалки") { pasteKey() }
         placeStop = pill("Перестать делиться местом") { startService(Intent(this, PlaceService::class.java).setAction(PlaceService.STOP)) }
-        idle = column(starters, connect, placeStop)
+        awake = pill("Не засыпать: звонки дойдут, даже когда телефон спит") { askAwake() }
+        idle = column(starters, connect, placeStop, awake)
 
         mic = round(R.drawable.ic_mic, "Микрофон") { call?.toggleMic() }
         loud = round(R.drawable.ic_loud, "Громко") {
@@ -314,7 +319,15 @@ class MainActivity : Activity() {
     }
 
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); take(i) }
-    override fun onStart() { super.onStart(); shown = true; Push.sync(this); Update.plan(this) }
+    override fun onStart() { super.onStart(); shown = true; Push.sync(this); Update.plan(this); draw() }
+
+    /** Android може приспати Звонилку заради батареї — тоді дзвінок у сні доходить пізніше. */
+    private fun sleepy() = !(getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(packageName)
+    @SuppressLint("BatteryLife") // застосунок для дзвінків: саме для нього цей запит і є
+    private fun askAwake() {
+        runCatching { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))) }
+            .onFailure { runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } }
+    }
     override fun onStop() { super.onStop(); shown = false }
 
     // ── Мінівіконце: згорнули відеорозмову — другий лишається в куті екрана
@@ -567,6 +580,7 @@ class MainActivity : Activity() {
         starters.alpha = if (stormy) 0.4f else 1f
         connect.visibility = vis(!key)
         placeStop.visibility = vis(c == null && PlaceService.running != 0L)
+        awake.visibility = vis(c == null && key && sleepy())
         ring.visibility = vis(p == Phase.INCOMING)
         talk.visibility = vis(c != null && p != Phase.INCOMING && !calm)
         voice.visibility = vis(p == Phase.LIVE)

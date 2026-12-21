@@ -6,6 +6,7 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaRecorder
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -81,6 +82,14 @@ class Sound(private val ctx: Context, private var loud: Boolean) {
     }
 
     /** Навушників нема — просто гучно чи біля вуха. */
+    /** Тихий подвійний сигнал у розмову: прийшло щось із Радовалки. */
+    fun chime() {
+        runCatching {
+            val t = ToneGenerator(stream, 30)
+            t.startTone(ToneGenerator.TONE_PROP_BEEP2, 250)
+            main.postDelayed({ t.release() }, 800)
+        }.onFailure { Log.w(TAG, "chime", it) }
+    }
     fun speaker(yes: Boolean) { loud = yes; chosen = null; turn() }
     fun choose(r: Route) { chosen = r; if (!r.headset) loud = r == Route.SPEAKER; turn() }
 
