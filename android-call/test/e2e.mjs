@@ -3,7 +3,7 @@
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { spawn, execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, appendFileSync } from 'node:fs';
 import { resolve, extname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert';
@@ -45,7 +45,16 @@ createServer((req, res) => {
 }).listen(8102, '127.0.0.1');
 
 // ── Телефон
-const adb = (...a) => execFileSync('adb', a, { maxBuffer: 1e8 });
+const adbRaw = (...a) => execFileSync('adb', a, { maxBuffer: 1e8 });
+// Перед кожним очищенням журналу — зберегти його й упасти тут, якщо застосунок «не відповідав»
+const adb = (...a) => {
+  if (a[0] === 'logcat' && a[1] === '-c') {
+    const all = adbRaw('logcat', '-d').toString();
+    appendFileSync(`${OUT}/logcat-all.txt`, `\n===== ${new Date().toISOString()}\n${all}`);
+    if (all.includes(`ANR in ${APP}`)) throw new Error('застосунок «не відповідає» (ANR) — дивись logcat-all.txt');
+  }
+  return adbRaw(...a);
+};
 const phone = (f) => writeFileSync(`${OUT}/${f}.png`, adb('exec-out', 'screencap', '-p'));
 const log = () => adb('logcat', '-d', '-s', 'Raduvalka:*', 'AndroidRuntime:E').toString();
 // Так само, як Радовалка: намір raduvalka-call://go з ключем і дією
@@ -585,7 +594,9 @@ try {
   console.log(log().split('\n').slice(-60).join('\n'));
   writeFileSync(`${OUT}/logcat.txt`, adb('logcat', '-d'));
   // Застосунок «не відповідав» — де саме стояв головний потік
-  try { writeFileSync(`${OUT}/anr.txt`, adb('shell', 'dumpsys', 'dropbox', '--print', 'data_app_anr')); } catch (e) { writeFileSync(`${OUT}/anr.txt`, `dropbox: ${e.message}\n`); }
+  try { writeFileSync(`${OUT}/lastanr.txt`, adbRaw('shell', 'dumpsys', 'activity', 'lastanr')); } catch (e) { writeFileSync(`${OUT}/lastanr.txt`, `lastanr: ${e.message}\n`); }
+  try { appendFileSync(`${OUT}/logcat-all.txt`, `\n===== кінець\n${adbRaw('logcat', '-d')}`); } catch { /* журнал не обов'язковий */ }
+  try { writeFileSync(`${OUT}/anr.txt`, adbRaw('shell', 'dumpsys', 'dropbox', '--print', 'data_app_anr')); } catch (e) { writeFileSync(`${OUT}/anr.txt`, `dropbox: ${e.message}\n`); }
   // Сліди «не відповідає» лежать у /data/anr — читати їх можна лише з root (емулятор google_apis дає)
   try {
     adb('root'); adb('wait-for-device');

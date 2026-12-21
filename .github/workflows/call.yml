@@ -74,7 +74,7 @@ jobs:
           name: shots
           path: |
             shots/*.png
-            shots/logcat.txt
+            shots/*.txt
 
       - run: cp android-call/app/build/outputs/apk/release/app-release.apk zvonilka.apk
 

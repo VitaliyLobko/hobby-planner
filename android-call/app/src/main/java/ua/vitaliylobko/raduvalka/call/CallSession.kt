@@ -127,6 +127,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     private var prep: Deferred<Boolean>? = null
     private var restarting = false
     private var kickAt = 0L
+    private var offerAt = 0L // коли пішла остання нова пропозиція
     private var kickSeen = 0L
     private var gameSeen = 0L
     // Слабкий звʼязок: моє відео не шлеться, весь канал — голосу (vpaused); у другого так само (peerVpaused)
@@ -160,7 +161,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     private var peerNet = Link.GOOD
     val weak get(): String? {
         val w = Link.say(net, peerNet, if (Api.partner == "vin") "него" else "неё")
-        val paused = vpaused || peerVpaused
+        val paused = vpaused && (camOn || sharing) || peerVpaused && remoteCam
         return if (w != null && paused) "$w · видео на паузе" else w ?: if (paused) "Видео на паузе: слабая связь" else null
     }
     /** Відео другого видно: камера в нього ввімкнена й не стоїть на паузі через слабкий звʼязок. */
@@ -365,13 +366,14 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
             down = scope.launch {
                 val from = SystemClock.elapsedRealtime()
                 delay(800)
-                var tries = 0
+                var tries = 0 // скільки разів відповідь дійшла, а звʼязок так і не ожив
                 while (SystemClock.elapsedRealtime() - from < 40_000) {
                     if (caller) {
-                        if (tries++ >= 2) goTcp()
+                        if (tries >= 2) goTcp()
                         val sent = runCatching { restart() }.getOrDefault(false)
                         val t = SystemClock.elapsedRealtime()
-                        while (sent && applied != n && SystemClock.elapsedRealtime() - t < 6000) delay(200)
+                        while (sent && applied != n && SystemClock.elapsedRealtime() - t < answerWait()) delay(200)
+                        if (sent && applied == n) tries += 1
                         delay(if (!sent) 2000 else if (applied == n) 4000 else 0)
                     } else { nudge(); delay(4000) }
                 }
@@ -391,6 +393,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     private suspend fun reoffer(p: PeerConnection) {
         n += 1
         restarts += 1
+        offerAt = SystemClock.elapsedRealtime()
         if (p.signalingState() != PeerConnection.SignalingState.STABLE) sdp { p.setLocalDescription(it, SessionDescription(SessionDescription.Type.ROLLBACK, "")) }
         p.restartIce()
         val offer = describe { p.createOffer(it, MediaConstraints()) }
@@ -443,11 +446,15 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         tell(JSONObject().put("kick", true))
         runCatching { Api.post("call/kick", JSONObject().put("id", id)) }.onFailure { Log.w(TAG, "kick", it) }
     }
+    /** Скільки чекати відповіді на нову пропозицію: на повільному звʼязку довше. */
+    private fun answerWait() = (ping * 3).coerceIn(6000L, 15_000L)
+
     /** У другого змінилась мережа: нову дорогу шукаємо одразу, не чекаючи обриву. */
     private fun kicked() {
         if (!caller || liveAt == 0L || phase == Phase.ENDED || down != null) return // обірвалось — спроби вже йдуть
         val t = SystemClock.elapsedRealtime()
         if (t - kickAt < 3000) return
+        if (applied != n && t - offerAt < answerWait()) return // відповідь на попередню ще в дорозі — не перебивати
         kickAt = t
         Log.i(TAG, "peer net moved")
         scope.launch { runCatching { restart() }.onFailure { Log.w(TAG, "restart", it) } }
