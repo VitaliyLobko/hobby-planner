@@ -92,6 +92,8 @@ const stats = () => js(`(async () => { const o = { in: {}, out: {} }; (await win
   if (r.type === 'remote-inbound-rtp') o.out[r.kind] = r.packetsLost; }); return o; })()`);
 
 let failed = false;
+// Повільний емулятор буває ще при завантаженні показує «Pixel Launcher не відповідає» — прибрати, щоб вікно не заважало
+try { adb('shell', 'am', 'broadcast', '-a', 'android.intent.action.CLOSE_SYSTEM_DIALOGS'); } catch { /* не критично */ }
 try {
   await cmd('Page.enable');
   await cmd('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
@@ -204,7 +206,7 @@ try {
   assert(!/hold true/.test(log()), 'розмова стала на паузу ще до відповіді');
   // Кнопку шлемо лише вікну з фокусом: без нього Android за 5 с оголошує «не відповідає» — краще впасти з поясненням
   let focus = '';
-  for (let i = 0; i < 20 && !/mCurrentFocus=Window\{/.test(focus); i++) { focus = adb('shell', 'dumpsys', 'window', 'windows').toString().split('\n').find((l) => /mCurrentFocus=/.test(l)) || ''; if (!/mCurrentFocus=Window\{/.test(focus)) await wait(500); }
+  for (let i = 0; i < 20 && !/mCurrentFocus=Window\{/.test(focus); i++) { focus = adb('shell', 'dumpsys', 'window').toString().split('\n').find((l) => /mCurrentFocus=/.test(l)) || ''; if (!/mCurrentFocus=Window\{/.test(focus)) await wait(500); }
   assert(/mCurrentFocus=Window\{/.test(focus), `жодне вікно не у фокусі перед відповіддю на дзвінок: ${focus.trim()}`);
   adb('shell', 'input', 'keyevent', 'CALL');
   await phoneSays(/hold true/, 'паузи на час звичайного дзвінка', 25000);
