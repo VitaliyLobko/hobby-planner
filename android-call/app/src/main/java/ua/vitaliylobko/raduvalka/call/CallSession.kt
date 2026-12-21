@@ -128,6 +128,13 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     private var restarting = false
     private var kickAt = 0L
     private var kickSeen = 0L
+    private var gameSeen = 0L
+    private var gameAt = 0L
+    private var game: JSONObject? = null
+    /** Другий обрав гру посеред розмови: «Зовёт: Четыре в ряд»; живе дві хвилини або до «Играть». */
+    val invite get() = game?.takeIf { SystemClock.elapsedRealtime() - gameAt < 120_000 }
+    val inviteText get() = invite?.let { "Зовёт играть: " + it.optString("name") }
+    fun dropInvite() { game = null; changed() }
     private var ping = 0L // скільки мс ходить запит до сервера; без відповіді — 9999
     private val link = Link()
     private var net = Link.GOOD
@@ -431,6 +438,11 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
                     guard("Не получилось соединиться") { remoteDesc(ans) }
                 }
                 c.optLong("kick").takeIf { caller && it > kickSeen }?.let { kickSeen = it; kicked() }
+                c.optJSONObject("game")?.takeIf { it.optLong("at") > gameSeen }?.let {
+                    gameSeen = it.optLong("at"); game = it; gameAt = SystemClock.elapsedRealtime()
+                    Log.i(TAG, "invite ${it.optString("key")}")
+                    changed()
+                }
                 c.optJSONObject("reanswer")?.takeIf { caller && it.optInt("n") == n && applied != n }?.let { applied = n; remoteDesc(it.getString("sdp")) }
                 c.optJSONObject("reoffer")?.takeIf { !caller && liveAt != 0L && it.optInt("n") > handled }?.let {
                     handled = it.optInt("n")

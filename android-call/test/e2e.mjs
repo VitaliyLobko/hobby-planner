@@ -156,6 +156,28 @@ try {
   await phoneSays(/pip false/, 'повного екрана', 15000);
   await wait(3000); phone('1-phone-pip-back');
 
+  console.log('   гра посеред розмови: вона кличе — у Звонилці «Зовёт играть», тап — мінівіконце й та сама гра');
+  adb('logcat', '-c');
+  assert.equal(await js(`import(new URL('js/api.js', location.href).href).then((m) => m.send('call/game', 'POST', { game: 'c4' })).then((r) => r.ok)`), true, 'сервер не прийняв запрошення');
+  await phoneSays(/invite c4/, 'запрошення', 15000);
+  await wait(1500); phone('1-phone-invite');
+  tap('Зовёт играть: Четыре в ряд · Играть');
+  await phoneSays(/play duel:c4/, 'переходу до гри', 10000);
+  await phoneSays(/pip true/, 'мінівіконця з грою', 15000);
+  await wait(4000); phone('1-phone-invite-pip');
+  adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`);
+  await phoneSays(/pip false/, 'повного екрана після гри', 15000);
+  await wait(2000);
+  assert(!/Зовёт играть/.test(adb('shell', 'dumpsys', 'notification', '--noredact').toString()), 'запрошення лишилось у шторці після «Играть»');
+  adb('logcat', '-c');
+  tap('Ещё'); await wait(2500); phone('1-phone-more-game');
+  tap('Играть вместе');
+  await phoneSays(/play games:call/, '«Играть вместе»', 10000);
+  await phoneSays(/pip true/, 'мінівіконця з іграми', 15000);
+  adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`);
+  await phoneSays(/pip false/, 'повного екрана після ігор', 15000);
+  await wait(2000);
+
   console.log('   звичайний дзвінок посеред розмови');
   adb('emu', 'gsm', 'call', '5551234'); await wait(7000); phone('1-phone-gsm-ring');
   assert(!/hold true/.test(log()), 'розмова стала на паузу ще до відповіді');

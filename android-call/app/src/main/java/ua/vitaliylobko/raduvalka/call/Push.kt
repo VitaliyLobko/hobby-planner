@@ -188,15 +188,18 @@ class Push : PushService() {
         PendingIntent.getBroadcast(this, 0, Intent(this, NoteButton::class.java).setAction(what).putExtra("body", body.toString()), FLAGS)).build()
 
     /** Встановлена Радовалка (Chrome робить із неї застосунок), інакше сам Chrome: ключ лежить у ньому. */
-    private fun open(go: String): PendingIntent {
-        val i = Intent(Intent.ACTION_VIEW, Uri.parse("https://vitaliylobko.github.io/raduvalka/?go=${Uri.encode(go)}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val all = packageManager.queryIntentActivities(i, PackageManager.MATCH_ALL).map { it.activityInfo }
-        (all.firstOrNull { it.packageName.startsWith("org.chromium.webapk") } ?: all.firstOrNull { it.packageName == "com.android.chrome" })
-            ?.let { i.setClassName(it.packageName, it.name) }
-        return PendingIntent.getActivity(this, go.hashCode(), i, FLAGS)
-    }
+    private fun open(go: String): PendingIntent = PendingIntent.getActivity(this, go.hashCode(), radovalka(this, go), FLAGS)
 
     companion object {
+        /** Радовалка на потрібному місці (?go=…): встановлена (Chrome робить із неї застосунок), інакше сам Chrome. */
+        fun radovalka(ctx: Context, go: String): Intent {
+            val i = Intent(Intent.ACTION_VIEW, Uri.parse("https://vitaliylobko.github.io/raduvalka/?go=${Uri.encode(go)}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val all = ctx.packageManager.queryIntentActivities(i, PackageManager.MATCH_ALL).map { it.activityInfo }
+            (all.firstOrNull { it.packageName.startsWith("org.chromium.webapk") } ?: all.firstOrNull { it.packageName == "com.android.chrome" })
+                ?.let { i.setClassName(it.packageName, it.name) }
+            return i
+        }
+
         private const val FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         private val NAMES = mapOf("letters" to "Письма и всё остальное", "game" to "Игры", "buzz" to "Звоночек", "urgent" to "Срочное", "quiet" to "Без звука", "ring" to "Звонки", "wait" to "Звонок во время разговора")
         private val VIBRO = mapOf("letters" to longArrayOf(0, 220, 120, 480), "game" to longArrayOf(0, 180, 90, 180, 90, 420),

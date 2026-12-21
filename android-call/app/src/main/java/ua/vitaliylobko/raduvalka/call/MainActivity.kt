@@ -84,6 +84,7 @@ class MainActivity : Activity() {
     private var pipKey = ""
     private lateinit var talkRow: View
     private lateinit var screenText: TextView
+    private lateinit var inviteBar: TextView
     private var asking = false // питаємо Android про показ екрана — не час для мінівіконця
     private var fit = false // екран другого — увесь, без обрізаних країв
     private lateinit var pulse: ObjectAnimator
@@ -256,6 +257,7 @@ class MainActivity : Activity() {
         // «Ещё»: показати екран і смішні голоси — списком над кнопкою
         voices = menu().apply {
             screenText = item(SCREEN_ITEM, R.drawable.ic_screen, SHOW) { voicesOpen = false; screen() }
+            item(GAME_ITEM, R.drawable.ic_game, "Играть вместе") { voicesOpen = false; play("games:call") }
             (listOf<Voice?>(null) + Voice.entries).forEach { v ->
                 item(v ?: PLAIN_VOICE, v?.icon ?: R.drawable.ic_mic, v?.title ?: "Обычный голос") { voicesOpen = false; call?.speakAs(v) }
             }
@@ -263,7 +265,11 @@ class MainActivity : Activity() {
         // Куди звук, коли є навушники: у них, на гучний динамік чи до вуха
         routes = menu().apply { Route.entries.forEach { r -> item(r, r.icon, r.title) { routesOpen = false; call?.sound?.choose(r) } } }
         talkRow = row(mic, loud, voice, cam, round(R.drawable.ic_hang, "Завершить", RED) { call?.hangup() })
-        talk = column(routes, voices, talkRow)
+        // Другий обрав гру — «Зовёт играть: …», тап відкриває ту саму гру
+        inviteBar = pill("") { call?.let { c -> c.invite?.optString("go")?.let { play(it) }; c.dropInvite() } }.apply {
+            background = shape(0xD9468C5A.toInt(), dp(22).toFloat())
+        }
+        talk = column(inviteBar, routes, voices, talkRow)
         // Список — по ширині пунктів, по центру над «Голос» (вона посередині ряду)
         listOf(voices, routes).forEach { it.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(18) } }
         ring = column(row(round(R.drawable.ic_hang, "Отклонить", RED, 76) { call?.hangup() }, round(R.drawable.phone, "Ответить", GREEN, 76) { answer() }))
@@ -325,6 +331,13 @@ class MainActivity : Activity() {
         .build()
     private fun shrink(): Boolean = canPip() && runCatching { enterPictureInPictureMode(pipParams(call!!)) }.getOrDefault(false)
     override fun onUserLeaveHint() { super.onUserLeaveHint(); if (Build.VERSION.SDK_INT < 31) shrink() }
+
+    /** Гра посеред розмови: розмова — у мінівіконце (є відео другого), під нею — Радовалка на іграх чи на тій самій грі. */
+    private fun play(go: String) {
+        Log.i(TAG, "play $go")
+        shrink()
+        if (runCatching { startActivity(Push.radovalka(this, go)) }.isFailure) Toast.makeText(this, "Радовалка не открылась", Toast.LENGTH_SHORT).show()
+    }
 
     // ── Показати екран: Android щоразу питає дозволу
     @Suppress("DEPRECATION")
@@ -547,7 +560,7 @@ class MainActivity : Activity() {
         if (p != Phase.LIVE) voicesOpen = false
         if (c == null || !heads(c)) routesOpen = false
         // На паузі підпис «Ждёт: …» не ховаємо, а слабкий звʼязок видно й без кнопок
-        val rest = video && c?.hold == null && !voicesOpen && !routesOpen && SystemClock.elapsedRealtime() - touched > 6000
+        val rest = video && c?.hold == null && c?.invite == null && !voicesOpen && !routesOpen && SystemClock.elapsedRealtime() - touched > 6000
         if (rest != calm) { calm = rest; TransitionManager.beginDelayedTransition(ui, Fade()) }
         idle.visibility = vis(c == null)
         starters.visibility = vis(key)
@@ -558,6 +571,9 @@ class MainActivity : Activity() {
         talk.visibility = vis(c != null && p != Phase.INCOMING && !calm)
         voice.visibility = vis(p == Phase.LIVE)
         voices.visibility = vis(voicesOpen)
+        val invited = if (p == Phase.LIVE) c?.inviteText else null
+        inviteBar.visibility = vis(invited != null)
+        if (invited != null && inviteBar.text != "$invited · Играть") inviteBar.text = "$invited · Играть"
         routes.visibility = vis(routesOpen)
         talkRow.visibility = vis(!(wide() && (voicesOpen || routesOpen))) // упоперек список і кнопки разом не влазять
         ui.visibility = vis(!pip)
@@ -662,6 +678,7 @@ class MainActivity : Activity() {
         private const val PLACE = 2 // запит дозволу на місце
         private const val SCREEN = 3
         private const val SCREEN_ITEM = "screen"
+        private const val GAME_ITEM = "game"
         private const val SHOW = "Показать экран"
         private const val HIDE = "Убрать экран"
         private const val AMBER = 0xFFFFD27A.toInt()

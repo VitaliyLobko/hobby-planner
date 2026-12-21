@@ -50,7 +50,7 @@ class CallService : Service() {
         /** Змінився мікрофон чи стан розмови — перемалювати рядок у шторці. */
         fun refresh(ctx: Context) {
             val c = CallSession.current ?: return
-            val key = "${c.phase} ${c.micOn} ${c.status} ${c.hold} ${Api.partner}"
+            val key = "${c.phase} ${c.micOn} ${c.status} ${c.hold} ${c.inviteText} ${Api.partner}"
             if (!on || c.phase == Phase.ENDED || key == last) return
             last = key
             ctx.notes.notify(1, note(ctx))
@@ -70,7 +70,7 @@ class CallService : Service() {
             val open = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
             b.setSmallIcon(R.drawable.phone).setContentTitle(name).setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
                 .setCategory(Notification.CATEGORY_CALL)
-                .setContentText(c?.hold ?: c?.status?.takeIf { it.isNotEmpty() } ?: "Идёт звонок")
+                .setContentText(c?.hold ?: c?.inviteText ?: c?.status?.takeIf { it.isNotEmpty() } ?: "Идёт звонок")
             if (c != null && c.liveAt != 0L) {
                 b.setUsesChronometer(true).setShowWhen(true).setWhen(System.currentTimeMillis() - (SystemClock.elapsedRealtime() - c.liveAt))
                 b.addAction(button(ctx, "mic", micIcon(c.micOn), micTitle(c.micOn)))
