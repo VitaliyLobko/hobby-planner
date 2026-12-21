@@ -65,6 +65,22 @@ const tap = (text) => adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`, 
 const note = (what) => adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`, '--es', 'note', what);
 const shade = async (re, what) => { for (let i = 0; i < 20; i++) { if (re.test(adb('shell', 'dumpsys', 'notification', '--noredact').toString())) return; await wait(500); } throw new Error(`шторка: не дочекались ${what}`); };
 // Мобільні дані емулятора: після «звичайного дзвінка» піднімаються не одразу — без них Wi-Fi нема на що змінити
+// Фокус за самим InputDispatcher (не за WindowManager): кому підуть кнопки. Не наш — зберегти журнал фокусу з причинами й упасти тут
+const focusDump = () => { const t = adbRaw('shell', 'dumpsys', 'input').toString(); const i = t.indexOf('FocusedApplications:'); return i < 0 ? '' : t.slice(i, i + 900); };
+const focusOk = async (where) => {
+  let d = '';
+  for (let i = 0; i < 16; i++) {
+    d = focusDump();
+    if (!d) { console.log('   фокус: dumpsys input без FocusedApplications'); return; }
+    const w = d.slice(d.indexOf('FocusedWindows:'), d.indexOf('FocusedWindows:') + 300);
+    if (/raduvalka\.call/.test(w)) return;
+    await wait(500);
+  }
+  let ev = '';
+  try { ev = adbRaw('logcat', '-b', 'events', '-d').toString().split('\n').filter((l) => /focus/i.test(l)).slice(-80).join('\n'); } catch (e) { ev = e.message; }
+  writeFileSync(`${OUT}/focus-${where}.txt`, `${d}\n\n== events focus\n${ev}\n\n== window\n${adbRaw('shell', 'dumpsys', 'window').toString().split('\n').filter((l) => /mCurrentFocus|mFocusedApp|mFocusedWindow/.test(l)).join('\n')}`);
+  throw new Error(`фокус не у Звонилки: ${where} — дивись focus-${where}.txt`);
+};
 const cellUp = async () => {
   adb('shell', 'svc', 'data', 'enable');
   for (let i = 0; i < 60; i++) { if (/mDataConnectionState=2/.test(adb('shell', 'dumpsys', 'telephony.registry').toString())) return; await wait(500); }
@@ -171,6 +187,7 @@ try {
   assert((await stats()).in.audio > small.in.audio + 20, 'у мінівіконці звук не йде');
   adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`);
   await phoneSays(/pip false/, 'повного екрана', 15000);
+  await focusOk('pip1');
   await wait(3000); phone('1-phone-pip-back');
 
   console.log('   гра посеред розмови: вона кличе — у Звонилці «Зовёт играть», тап — мінівіконце й та сама гра');
@@ -184,6 +201,7 @@ try {
   await wait(4000); phone('1-phone-invite-pip');
   adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`);
   await phoneSays(/pip false/, 'повного екрана після гри', 15000);
+  await focusOk('pip2');
   await wait(2000);
   assert(!/Зовёт играть/.test(adb('shell', 'dumpsys', 'notification', '--noredact').toString()), 'запрошення лишилось у шторці після «Играть»');
   adb('logcat', '-c');
@@ -195,6 +213,7 @@ try {
   await wait(4000);
   adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`);
   await phoneSays(/pip false/, 'повного екрана після ігор', 15000);
+  await focusOk('pip3');
   // Закрити Chrome посеред анімації розгортання — те саме вікно без фокусу, що й вище; спершу дочекатись кінця
   await wait(3000);
   // Chrome емулятора (перший запуск) лишається жити й забирає процесор у й так повільного емулятора — прибрати
@@ -204,10 +223,7 @@ try {
   console.log('   звичайний дзвінок посеред розмови');
   adb('emu', 'gsm', 'call', '5551234'); await wait(7000); phone('1-phone-gsm-ring');
   assert(!/hold true/.test(log()), 'розмова стала на паузу ще до відповіді');
-  // Кнопку шлемо лише вікну з фокусом: без нього Android за 5 с оголошує «не відповідає» — краще впасти з поясненням
-  let focus = '';
-  for (let i = 0; i < 20 && !/mCurrentFocus=Window\{/.test(focus); i++) { focus = adb('shell', 'dumpsys', 'window').toString().split('\n').find((l) => /mCurrentFocus=/.test(l)) || ''; if (!/mCurrentFocus=Window\{/.test(focus)) await wait(500); }
-  assert(/mCurrentFocus=Window\{/.test(focus), `жодне вікно не у фокусі перед відповіддю на дзвінок: ${focus.trim()}`);
+  await focusOk('gsm');
   adb('shell', 'input', 'keyevent', 'CALL');
   await phoneSays(/hold true/, 'паузи на час звичайного дзвінка', 25000);
   await wait(4000);
