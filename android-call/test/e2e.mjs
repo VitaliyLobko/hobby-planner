@@ -55,6 +55,12 @@ const tap = (text) => adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`, 
 // Кнопка розмови зі шторки чи мінівіконця — той самий намір, що й у справжньої кнопки
 const note = (what) => adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`, '--es', 'note', what);
 const shade = async (re, what) => { for (let i = 0; i < 20; i++) { if (re.test(adb('shell', 'dumpsys', 'notification', '--noredact').toString())) return; await wait(500); } throw new Error(`шторка: не дочекались ${what}`); };
+// Мобільні дані емулятора: після «звичайного дзвінка» піднімаються не одразу — без них Wi-Fi нема на що змінити
+const cellUp = async () => {
+  adb('shell', 'svc', 'data', 'enable');
+  for (let i = 0; i < 60; i++) { if (/mDataConnectionState=2/.test(adb('shell', 'dumpsys', 'telephony.registry').toString())) return; await wait(500); }
+  console.log('   ⚠ мобільні дані так і не піднялись');
+};
 const phoneSays = async (re, what, ms = 30000) => { const t = Date.now(); while (Date.now() - t < ms) { if (re.test(log())) return; await wait(500); } throw new Error(`телефон: не дочекались ${what}`); };
 
 // ── Радовалка в Chrome
@@ -222,6 +228,7 @@ try {
   await phoneSays(/wide true[\s\S]*wide false/, 'повороту назад', 15000);
 
   console.log('   зникає Wi-Fi: розмова переходить на мобільний');
+  await cellUp();
   adb('logcat', '-c');
   adb('shell', 'svc', 'wifi', 'disable');
   await phoneSays(/net moved/, 'іншої мережі', 30000);
@@ -282,6 +289,7 @@ try {
   assert(d.in.video > 10, 'камера посеред голосового не дійшла');
 
   console.log('   зникає Wi-Fi у того, кому дзвонили: Радовалка переподключається одразу, не чекаючи обриву');
+  await cellUp();
   adb('logcat', '-c');
   adb('shell', 'svc', 'wifi', 'disable');
   await phoneSays(/net moved/, 'іншої мережі', 30000);
