@@ -141,6 +141,10 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     private var lossMax = 0.0
     private var rttMax = 0.0
     private var viaTurn = false
+    // Запасний шлях: лише ретранслятор по TCP (спершу порт 443) — як звичайний сайт, коли оператор душить UDP
+    private var rtc: PeerConnection.RTCConfiguration? = null
+    private var iceRaw = listOf<Triple<List<String>, String, String>>()
+    var tcpOnly = false; private set
     private val nets = mutableListOf<String>()
     private var vpauseAt = 0L
     private var vpauseMs = 0L
@@ -292,17 +296,21 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         trash += { f.dispose() }
         val ice = runCatching { Api.get("call/ice").getJSONArray("iceServers") }.getOrNull()
         if (phase == Phase.ENDED) throw CancellationException() // поклали трубку, поки питали
-        val servers = (0 until (ice?.length() ?: 0)).map { ice!!.getJSONObject(it) }.map { s ->
+        iceRaw = (0 until (ice?.length() ?: 0)).map { ice!!.getJSONObject(it) }.map { s ->
             val u = s.get("urls")
             val urls = if (u is JSONArray) (0 until u.length()).map { u.getString(it) } else listOf(u.toString())
             if (urls.any { it.startsWith("turn") }) relay = true
-            PeerConnection.IceServer.builder(urls).setUsername(s.str("username").orEmpty()).setPassword(s.str("credential").orEmpty()).createIceServer()
-        }.ifEmpty { listOf(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer()) }
-        pc = f.createPeerConnection(PeerConnection.RTCConfiguration(servers).apply {
+            Triple(urls, s.str("username").orEmpty(), s.str("credential").orEmpty())
+        }
+        val servers = iceRaw.map { (urls, u, p) -> PeerConnection.IceServer.builder(urls).setUsername(u).setPassword(p).createIceServer() }
+            .ifEmpty { listOf(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer()) }
+        val c = PeerConnection.RTCConfiguration(servers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
             iceCandidatePoolSize = 1
-        }, events) ?: error("нет соединения")
+        }
+        rtc = c
+        pc = f.createPeerConnection(c, events) ?: error("нет соединения")
     }
 
     // Події WebRTC приходять з його потоку — обробляємо на головному
@@ -357,8 +365,10 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
             down = scope.launch {
                 val from = SystemClock.elapsedRealtime()
                 delay(800)
+                var tries = 0
                 while (SystemClock.elapsedRealtime() - from < 40_000) {
                     if (caller) {
+                        if (tries++ >= 2) goTcp()
                         val sent = runCatching { restart() }.getOrDefault(false)
                         val t = SystemClock.elapsedRealtime()
                         while (sent && applied != n && SystemClock.elapsedRealtime() - t < 6000) delay(200)
@@ -384,7 +394,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         if (p.signalingState() != PeerConnection.SignalingState.STABLE) sdp { p.setLocalDescription(it, SessionDescription(SessionDescription.Type.ROLLBACK, "")) }
         p.restartIce()
         val offer = describe { p.createOffer(it, MediaConstraints()) }
-        Api.post("call/restart", JSONObject().put("id", id).put("n", n).put("offer", offer))
+        Api.post("call/restart", JSONObject().put("id", id).put("n", n).put("offer", offer).put("tcp", tcpOnly))
     }
 
     /** Wi-Fi ↔ мобільний: не чекаємо, поки розмова обірветься, — нову дорогу шукаємо одразу. */
@@ -409,6 +419,25 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         nets += if (now) "cell" else "wifi"
         if (caller) runCatching { restart() }.onFailure { Log.w(TAG, "restart", it) } else nudge()
     }
+    /** Лише ретранслятор по TCP (спершу 443): проходить, коли звичайний шлях звонків задушений. До кінця розмови. */
+    private fun goTcp(): Boolean {
+        if (tcpOnly) return true
+        val p = pc ?: return false
+        val c = rtc ?: return false
+        val list = iceRaw.mapNotNull { (urls, u, pw) ->
+            urls.filter { it.startsWith("turns:") || (it.startsWith("turn:") && "transport=tcp" in it) }
+                .sortedBy { if (":443" in it) 0 else 1 }.takeIf { it.isNotEmpty() }
+                ?.let { PeerConnection.IceServer.builder(it).setUsername(u).setPassword(pw).createIceServer() }
+        }
+        if (list.isEmpty()) return false
+        c.iceServers = list
+        c.iceTransportsType = PeerConnection.IceTransportsType.RELAY
+        if (!p.setConfiguration(c)) return false
+        tcpOnly = true
+        Log.i(TAG, "tcp only")
+        return true
+    }
+
     /** Новий обмін починає той, хто дзвонив: сказати йому одразу — каналом, якщо ще живий, і через сервер. */
     private suspend fun nudge() {
         tell(JSONObject().put("kick", true))
@@ -475,6 +504,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
                     changed()
                 }
                 autoVideo()
+                voiceCap()
             }
         }
     }
@@ -511,6 +541,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
                 c.optJSONObject("reanswer")?.takeIf { caller && it.optInt("n") == n && applied != n }?.let { applied = n; remoteDesc(it.getString("sdp")) }
                 c.optJSONObject("reoffer")?.takeIf { !caller && liveAt != 0L && it.optInt("n") > handled }?.let {
                     handled = it.optInt("n")
+                    if (it.optBoolean("tcp")) goTcp() // той, хто дзвонив, пішов через 443 — і ми
                     remoteDesc(it.getString("sdp"))
                     val re = describe { o -> pc!!.createAnswer(o, MediaConstraints()) }
                     Api.post("call/reanswer", JSONObject().put("id", id).put("n", handled).put("answer", re))
@@ -538,7 +569,8 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     }
     /** Створити опис, зібрати адреси й віддати все разом, як JSON.stringify(localDescription) у браузері. */
     private suspend fun describe(create: (SdpObserver) -> Unit): String {
-        val s = sdp(create)!!
+        val made = sdp(create)!!
+        val s = SessionDescription(made.type, slowVoice(made.description))
         gathered = CompletableDeferred()
         sdp { pc!!.setLocalDescription(it, s) }
         withTimeoutOrNull(if (relay) 9000L else 4000L) { gathered.await() }
@@ -589,8 +621,32 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         changed()
     }
     private fun capture() = if (low) Triple(ECO_W, ECO_H, ECO_FPS) else Triple(W, H, FPS)
+    /** Голос на мобільному чи слабкому звʼязку: до 24 кбіт/с — розбірливо, а мережі легше. */
+    private var voiceCapped: Boolean? = null
+    private fun voiceCap() {
+        val cap = cell || net != Link.GOOD || peerNet != Link.GOOD
+        if (cap == voiceCapped) return
+        val s = pc?.transceivers?.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO }?.sender ?: return
+        runCatching {
+            val p = s.parameters
+            p.encodings.forEach { it.maxBitrateBps = if (cap) VOICE_BPS else null }
+            s.setParameters(p)
+            voiceCapped = cap
+            Log.i(TAG, "voice cap $cap")
+        }
+    }
+    /** Мобільний: просимо другого слати голос пакетами по 40 мс — удвічі менше пакетів у перевантажену мережу. */
+    private fun slowVoice(sdp: String): String {
+        if (!cell || "a=ptime:" in sdp) return sdp
+        val i = sdp.indexOf("m=audio")
+        if (i < 0) return sdp
+        val end = sdp.indexOf("\r\nm=", i).let { if (it < 0) sdp.length else it + 2 }
+        return sdp.substring(0, end) + "a=ptime:40\r\n" + sdp.substring(end)
+    }
+
     /** Стеля якості для мого відео: розмір кадру з камери й найбільша швидкість відправки. */
     private fun quality() {
+        voiceCap()
         if (camOn && !held && !sharing) capture().let { (w, h, fps) -> runCatching { capturer?.changeCaptureFormat(w, h, fps) } }
         val s = pc?.transceivers?.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }?.sender ?: return
         runCatching {
@@ -740,7 +796,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         val paused = vpauseMs + if (vpauseAt != 0L) t - vpauseAt else 0L
         val b = JSONObject().put("id", id).put("role", if (caller) "caller" else "callee").put("reason", reason)
             .put("dur", (t - liveAt) / 1000).put("drops", drops).put("down", down / 1000).put("restarts", restarts)
-            .put("loss", Math.round(lossMax * 100)).put("rtt", Math.round(rttMax * 1000)).put("relay", viaTurn)
+            .put("loss", Math.round(lossMax * 100)).put("rtt", Math.round(rttMax * 1000)).put("relay", viaTurn).put("tcp", tcpOnly)
             .put("nets", nets.fold(listOf<String>()) { a, x -> if (a.lastOrNull() == x) a else a + x }.takeLast(8).joinToString(">"))
             .put("vpause", paused / 1000).put("video", !voice).put("app", BuildConfig.VERSION_NAME)
         after.launch { repeat(3) { if (runCatching { Api.post("call/log", b) }.isSuccess) return@launch; delay(3000) } }
@@ -780,6 +836,7 @@ private const val ECO_W = 640
 private const val ECO_H = 480
 private const val ECO_FPS = 20
 private const val ECO_BPS = 500_000
+private const val VOICE_BPS = 24_000
 private const val SCREEN_MAX = 1280f
 private const val SCREEN_FPS = 15
 

@@ -585,7 +585,12 @@ try {
   console.log(log().split('\n').slice(-60).join('\n'));
   writeFileSync(`${OUT}/logcat.txt`, adb('logcat', '-d'));
   // Застосунок «не відповідав» — де саме стояв головний потік
-  try { writeFileSync(`${OUT}/anr.txt`, adb('shell', 'dumpsys', 'dropbox', '--print', 'data_app_anr')); } catch { /* нема */ }
+  try { writeFileSync(`${OUT}/anr.txt`, adb('shell', 'dumpsys', 'dropbox', '--print', 'data_app_anr')); } catch (e) { writeFileSync(`${OUT}/anr.txt`, `dropbox: ${e.message}\n`); }
+  // Сліди «не відповідає» лежать у /data/anr — читати їх можна лише з root (емулятор google_apis дає)
+  try {
+    adb('root'); adb('wait-for-device');
+    writeFileSync(`${OUT}/anr-traces.txt`, adb('shell', 'sh', '-c', 'ls -l /data/anr; for f in /data/anr/anr_*; do echo "== $f"; head -c 200000 "$f"; done'));
+  } catch (e) { writeFileSync(`${OUT}/anr-traces.txt`, `root: ${e.message}\n`); }
   chrome.kill();
   process.exit(failed ? 1 : 0);
 }
