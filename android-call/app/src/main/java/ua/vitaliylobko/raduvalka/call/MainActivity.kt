@@ -319,7 +319,7 @@ class MainActivity : Activity() {
     }
 
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); take(i) }
-    override fun onStart() { super.onStart(); shown = true; Push.sync(this); Update.plan(this); draw() }
+    override fun onStart() { super.onStart(); shown = true; call?.wake(); Push.sync(this); Update.plan(this); draw() }
 
     /** Android може приспати Звонилку заради батареї — тоді дзвінок у сні доходить пізніше. */
     private fun sleepy() = !(getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(packageName)

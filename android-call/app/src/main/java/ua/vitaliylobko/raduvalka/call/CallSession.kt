@@ -113,6 +113,16 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
     private var audio: AudioTrack? = null
     private var video: VideoTrack? = null
     private var capturer: CameraVideoCapturer? = null
+    /** Android не дав камеру (вмикали з фону після показу екрана) або забрав — відкриємо знову, коли Звонилка на екрані. */
+    private var camDead = false
+    private val camEvents = object : CameraVideoCapturer.CameraEventsHandler {
+        override fun onCameraError(e: String?) { Log.w(TAG, "cam $e"); scope.launch { camDead = true } }
+        override fun onCameraDisconnected() { scope.launch { camDead = true } }
+        override fun onCameraFreezed(e: String?) {}
+        override fun onCameraOpening(name: String?) {}
+        override fun onFirstFrameAvailable() { scope.launch { camDead = false } }
+        override fun onCameraClosed() {}
+    }
     private var helper: SurfaceTextureHelper? = null
     private var remoteAudio: AudioTrack? = null
     private val trash = mutableListOf<() -> Unit>()
@@ -670,7 +680,7 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         val e = Camera2Enumerator(app)
         val name = e.deviceNames.firstOrNull { e.isFrontFacing(it) } ?: e.deviceNames.firstOrNull() ?: return false
         front = e.isFrontFacing(name)
-        val cap = e.createCapturer(name, null) ?: return false
+        val cap = e.createCapturer(name, camEvents) ?: return false
         val h = SurfaceTextureHelper.create("cam", egl.eglBaseContext)
         val src = f.createVideoSource(false)
         trash += { src.dispose() }
@@ -739,10 +749,17 @@ class CallSession(ctx: Context, private val voice: Boolean, private val ring: JS
         sharing = false
         screenStop?.invoke()
         screenStop = null
-        if (camOn && !held) runCatching { capture().let { (w, h, fps) -> capturer?.startCapture(w, h, fps) } }
+        // Камеру знову вмикає quality() нижче (changeCaptureFormat = stop+start); свій startCapture тут запускав її двічі поспіль
         runCatching { app.startService(Intent(app, CallService::class.java)) } // служба більше не про екран
         Log.i(TAG, "screen false")
         quality(); tellCam(); tellScreen(); changed()
+    }
+    /** Звонилка знову на екрані: камера, яку Android не дав чи забрав, відкривається наново. */
+    fun wake() {
+        if (!camDead || !camOn || held || sharing) return
+        camDead = false
+        Log.i(TAG, "cam wake")
+        runCatching { capturer?.stopCapture(); capture().let { (w, h, fps) -> capturer?.startCapture(w, h, fps) } }
     }
     private fun videoSender() = pc?.transceivers?.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }?.sender
 
