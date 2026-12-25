@@ -2781,15 +2781,27 @@ async function workersAiJson(env, { system, text, schema, maxTokens, temperature
   return typeof r === 'string' ? JSON.parse(r.replace(/^```(?:json)?\s*|\s*```$/g, '')) : r;
 }
 
-async function foodByClaude(env, text) {
-  const r = await claudeJson(env, { system: FOOD_PROMPT, text, schema: FOOD_SCHEMA, maxTokens: 4000, tag: 'food' });
-  if (!r) return { items: [], note: 'Модель відмовилась відповідати на цей текст.' };
-  return { ...cleanFood(r), source: 'claude' };
+/**
+ * Claude, якщо задано ключ; не відповів (відмова доступу, ліміт, збій, скінчились кредити) чи відмовився — безкоштовний
+ * Workers AI. Без ключа — одразу Workers AI. → { r, source }; r === null лише коли Claude відмовив, а Workers AI немає.
+ */
+async function claudeOrLlama(env, tag, claude, llama) {
+  if (env.ANTHROPIC_API_KEY) {
+    try {
+      const r = await claude();
+      if (r) return { r, source: 'claude' };
+    } catch (err) {
+      if (!env.AI) throw err;
+      console.log(`${tag}: Claude не відповів, далі Llama`, err.message);
+    }
+    if (!env.AI) return { r: null, source: 'claude' };
+  }
+  return { r: await llama(), source: 'workers-ai' };
 }
 
-async function foodByWorkersAI(env, text) {
-  const r = await workersAiJson(env, { system: FOOD_PROMPT, text, schema: FOOD_SCHEMA, maxTokens: 800 });
-  return { ...cleanFood(r), source: 'workers-ai' };
+/** Текст для Llama, у якої вікно менше: початок і кінець, середина вирізається. */
+function llamaFit(text, max) {
+  return text.length > max ? `${text.slice(0, max - 2000)}\n…\n${text.slice(-2000)}` : text;
 }
 
 /** POST /api/food { text } → { items: [{ name, qty, grams, kcal, p, f, c }], note, source } — тим самим ключем. */
@@ -2800,8 +2812,13 @@ async function onFood(request, env) {
   if (!text || text.length > FOOD_MAX_TEXT) return json({ error: 'bad request' }, 400);
   if (!env.ANTHROPIC_API_KEY && !env.AI) return json({ error: 'no-ai' }, 503);
   if (!await foodQuota(env)) return json({ error: 'limit' }, 429);
+  const ask = { system: FOOD_PROMPT, text, schema: FOOD_SCHEMA };
   try {
-    return json(env.ANTHROPIC_API_KEY ? await foodByClaude(env, text) : await foodByWorkersAI(env, text));
+    const { r, source } = await claudeOrLlama(env, 'food',
+      () => claudeJson(env, { ...ask, maxTokens: 4000, tag: 'food' }),
+      () => workersAiJson(env, { ...ask, maxTokens: 800 }));
+    if (!r) return json({ items: [], note: 'Модель відмовилась відповідати на цей текст.', source });
+    return json({ ...cleanFood(r), source });
   } catch (err) {
     console.log('food error', err.stack || err);
     return json({ error: err.message === 'busy' ? 'busy' : 'ai' }, 502);
@@ -2911,15 +2928,14 @@ async function onRation(request, env) {
   if (!env.ANTHROPIC_API_KEY && !env.AI) return json({ error: 'no-ai' }, 503);
   if (!await aiQuota(env, 'ration_calls', RATION_DAY_LIMIT)) return json({ error: 'limit' }, 429);
   const text = JSON.stringify(ask);
+  const req = { system: RATION_PROMPT, text, schema: RATION_SCHEMA };
   try {
-    if (env.ANTHROPIC_API_KEY) {
-      const r = await claudeJson(env, { system: RATION_PROMPT, text, schema: RATION_SCHEMA, maxTokens: 8000, tag: 'ration' });
-      if (!r) return json({ meals: [], note: 'Модель відмовилась скласти раціон.', source: 'claude' });
-      return json({ ...cleanRation(r, ask), source: 'claude' });
-    }
-    // Заміна з температурою, інакше модель знову дає ту саму страву
-    const r = await workersAiJson(env, { system: RATION_PROMPT, text, schema: RATION_SCHEMA, maxTokens: 3000, temperature: ask.swap ? 0.9 : 0.6 });
-    return json({ ...cleanRation(r, ask), source: 'workers-ai' });
+    const { r, source } = await claudeOrLlama(env, 'ration',
+      () => claudeJson(env, { ...req, maxTokens: 8000, tag: 'ration' }),
+      // Заміна з температурою, інакше модель знову дає ту саму страву
+      () => workersAiJson(env, { ...req, maxTokens: 3000, temperature: ask.swap ? 0.9 : 0.6 }));
+    if (!r) return json({ meals: [], note: 'Модель відмовилась скласти раціон.', source });
+    return json({ ...cleanRation(r, ask), source });
   } catch (err) {
     console.log('ration error', err.stack || err);
     return json({ error: err.message === 'busy' ? 'busy' : 'ai' }, 502);
@@ -2975,7 +2991,7 @@ async function labelByClaude(env, media, data) {
   const out = await res.json();
   if (out.stop_reason === 'refusal' || out.stop_reason === 'max_tokens') throw new Error('ai');
   const block = (out.content ?? []).find((b) => b.type === 'text');
-  return { ...cleanLabel(JSON.parse(block?.text ?? '{}')), source: 'claude' };
+  return JSON.parse(block?.text ?? '{}');
 }
 
 async function labelByWorkersAI(env, dataUrl) {
@@ -2988,9 +3004,8 @@ async function labelByWorkersAI(env, dataUrl) {
     max_tokens: 400,
     temperature: 0,
   });
-  let r = out?.response;
-  if (typeof r === 'string') r = JSON.parse(r.replace(/^```(?:json)?\s*|\s*```$/g, ''));
-  return { ...cleanLabel(r), source: 'workers-ai' };
+  const r = out?.response;
+  return typeof r === 'string' ? JSON.parse(r.replace(/^```(?:json)?\s*|\s*```$/g, '')) : r;
 }
 
 /** POST /api/food-label { image: data:image/jpeg;base64,… } → { name, k100, p100, f100, c100, serving, note, source }. */
@@ -3003,7 +3018,9 @@ async function onFoodLabel(request, env) {
   if (!env.ANTHROPIC_API_KEY && !env.AI) return json({ error: 'no-ai' }, 503);
   if (!await foodQuota(env)) return json({ error: 'limit' }, 429);
   try {
-    return json(env.ANTHROPIC_API_KEY ? await labelByClaude(env, m[1], m[2]) : await labelByWorkersAI(env, image));
+    const { r, source } = await claudeOrLlama(env, 'label', () => labelByClaude(env, m[1], m[2]), () => labelByWorkersAI(env, image));
+    if (!r) return json({ error: 'ai' }, 502);
+    return json({ ...cleanLabel(r), source });
   } catch (err) {
     console.log('label error', err.stack || err);
     return json({ error: err.message === 'busy' ? 'busy' : 'ai' }, 502);
@@ -3269,11 +3286,11 @@ async function onGearFromUrl(request, env) {
     if (src.bare) return json({ error: 'empty' }, 422);
   }
   const ask = { system: gearPrompt(cats), text: src.text, schema: gearSchema(cats) };
-  let r;
+  let r, source;
   try {
-    r = env.ANTHROPIC_API_KEY
-      ? await claudeJson(env, { ...ask, maxTokens: 3000, tag: 'gear' })
-      : await workersAiJson(env, { ...ask, maxTokens: 1200 });
+    ({ r, source } = await claudeOrLlama(env, 'gear',
+      () => claudeJson(env, { ...ask, maxTokens: 3000, tag: 'gear' }),
+      () => workersAiJson(env, { ...ask, text: ask.text.slice(0, GEAR_TEXT_LLAMA), maxTokens: 1200 })));
   } catch (err) {
     console.log('gear error', err.stack || err);
     return json({ error: err.message === 'busy' ? 'busy' : 'ai' }, 502);
@@ -3288,7 +3305,7 @@ async function onGearFromUrl(request, env) {
   const rawImage = src.ld?.image || src.meta?.['og:image'] || '';
   let image = '';
   try { if (rawImage) image = publicUrl(new URL(rawImage, u?.href).href)?.href ?? ''; } catch { /* битa адреса фото */ }
-  return json({ item, image, note, source: env.ANTHROPIC_API_KEY ? 'claude' : 'workers-ai' });
+  return json({ item, image, note, source });
 }
 
 /** POST /api/gear-image { url } → саме зображення (jpeg/png/webp, до 4 МБ): застосунку його не дадуть узяти з магазину напряму. */
@@ -3489,11 +3506,11 @@ async function onArsenalFromUrl(request, env) {
     if (src.bare) return json({ error: 'empty' }, 422);
   }
   const ask = { system: arsenalPrompt(kind, cats), text: src.text, schema: arsenalSchema(kind, cats) };
-  let r;
+  let r, source;
   try {
-    r = env.ANTHROPIC_API_KEY
-      ? await claudeJson(env, { ...ask, maxTokens: 3000, tag: 'arsenal' })
-      : await workersAiJson(env, { ...ask, maxTokens: 1200 });
+    ({ r, source } = await claudeOrLlama(env, 'arsenal',
+      () => claudeJson(env, { ...ask, maxTokens: 3000, tag: 'arsenal' }),
+      () => workersAiJson(env, { ...ask, text: ask.text.slice(0, GEAR_TEXT_LLAMA), maxTokens: 1200 })));
   } catch (err) {
     console.log('arsenal error', err.stack || err);
     return json({ error: err.message === 'busy' ? 'busy' : 'ai' }, 502);
@@ -3507,7 +3524,7 @@ async function onArsenalFromUrl(request, env) {
   const rawImage = src.ld?.image || src.meta?.['og:image'] || '';
   let image = '';
   try { if (rawImage) image = publicUrl(new URL(rawImage, u?.href).href)?.href ?? ''; } catch { /* бита адреса фото */ }
-  return json({ item, image, note, source: env.ANTHROPIC_API_KEY ? 'claude' : 'workers-ai' });
+  return json({ item, image, note, source });
 }
 
 // ---------- Мій сетап (music-gear): музична річ зі сторінки магазину й ШІ-порадник ----------
@@ -3683,24 +3700,11 @@ async function onMusicAsk(request, env) {
 // Порадник для Llama: техніка + розмова + питання; довше — середину обрізаємо, питання в кінці лишається
 const ASK_TEXT_LLAMA = 9_000;
 
-/**
- * Claude, а не відповів (ліміт, збій, скінчились кредити) — Workers AI Llama; без ключа Claude — одразу Llama.
- * source — хто відповів: застосунок показує це під відповіддю.
- */
-async function musicAi(env, ask, { claudeTokens, llamaTokens, llamaText, temperature = 0, tag }) {
-  if (env.ANTHROPIC_API_KEY) {
-    try {
-      const r = await claudeJson(env, { ...ask, maxTokens: claudeTokens, tag });
-      if (r) return { r, source: 'claude' };
-    } catch (err) {
-      if (!env.AI) throw err;
-      console.log(`${tag}: Claude не відповів, далі Llama`, err.message);
-    }
-    if (!env.AI) return { r: null, source: 'claude' };
-  }
-  const text = ask.text.length > llamaText ? `${ask.text.slice(0, llamaText - 2000)}\n…\n${ask.text.slice(-2000)}` : ask.text;
-  const r = await workersAiJson(env, { ...ask, text, maxTokens: llamaTokens, temperature });
-  return { r, source: 'workers-ai' };
+/** Запит «Мого сетапу» через claudeOrLlama: свої ліміти токенів і вікно тексту для кожної моделі. */
+function musicAi(env, ask, { claudeTokens, llamaTokens, llamaText, temperature = 0, tag }) {
+  return claudeOrLlama(env, tag,
+    () => claudeJson(env, { ...ask, maxTokens: claudeTokens, tag }),
+    () => workersAiJson(env, { ...ask, text: llamaFit(ask.text, llamaText), maxTokens: llamaTokens, temperature }));
 }
 
 // ---------- Мій сетап: ручки педалі під стиль ----------
