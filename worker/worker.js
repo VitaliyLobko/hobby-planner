@@ -3666,6 +3666,9 @@ function askGearText(list, withIds = true) {
     .filter(Boolean).join('\n');
 }
 
+/** Педалборд від застосунку одним текстом (порядок, блок, виходи, розводка) — рядки зберігаються. */
+const askBoard = (v) => String(v ?? '').replace(/[^\S\n]+/g, ' ').trim().slice(0, 2000);
+
 /** id речей, чиї назви є у відповіді (Llama id не пише), до 6. */
 function askGearMentioned(answer, list) {
   const low = answer.toLowerCase();
@@ -3700,7 +3703,8 @@ async function onMusicAsk(request, env) {
     .map((x) => `Людина: ${askStr(x?.q, 600)}\nТи: ${askStr(x?.a, 1200)}`).join('\n\n');
   const about = body?.focus ? [askStr(body.focus.cat, 60), askStr(body.focus.spec, 200)].filter(Boolean).join('; ') : '';
   const focus = body?.focus ? `Питання про цю річ: ${askStr(body.focus.title, 120)}${about ? ` (${about})` : ''}\n` : '';
-  const textFor = (withIds) => [`Техніка людини:\n${askGearText(body?.gear, withIds) || '(список порожній)'}`, history ? `Попередня розмова:\n${history}` : '', `${focus}Питання: ${question}`]
+  const board = askBoard(body?.board);
+  const textFor = (withIds) => [`Техніка людини:\n${askGearText(body?.gear, withIds) || '(список порожній)'}`, board ? `Педалборд і живлення:\n${board}` : '', history ? `Попередня розмова:\n${history}` : '', `${focus}Питання: ${question}`]
     .filter(Boolean).join('\n\n');
   let r;
   let source;
@@ -3801,6 +3805,7 @@ async function onMusicPreset(request, env) {
   const spec = askStr(p.spec, 300);
   const text = [
     `Техніка людини:\n${askGearText(body?.gear) || '(список порожній)'}`,
+    askBoard(body?.board) ? `Педалборд і живлення:\n${askBoard(body.board)}` : '',
     `Педаль: ${askStr(p.title, 120)} (${askStr(p.cat, 60)}${spec ? `; ${spec}` : ''})`,
     body?.chain ? `Ланцюжок сигналу від гітари до підсилювача: ${askStr(body.chain, 800)}` : '',
     `Ручки: ${knobs.join(', ')}`,
