@@ -112,6 +112,7 @@ class MainActivity : Activity() {
     private var goBack = false // прийшли з Радовалки — після дзвінка назад до неї
     private lateinit var placeStop: View
     private lateinit var awake: View
+    private lateinit var pierceBtn: TextView
     private var placeAsk: Intent? = null // «Место» з Радовалки чекає дозволу на місце
     private var placeSeen = 0L
     private var stormy = false // у другого гроза «⛈️ Злюсь»: дзвінок не пройде
@@ -250,7 +251,15 @@ class MainActivity : Activity() {
         connect = pill("Вставить ссылку Радовалки") { pasteKey() }
         placeStop = pill("Перестать делиться местом") { startService(Intent(this, PlaceService::class.java).setAction(PlaceService.STOP)) }
         awake = pill("Не засыпать: звонки дойдут, даже когда телефон спит") { askAwake() }
-        idle = column(starters, connect, placeStop, awake)
+        // «Вибрация в беззвучном»: у «Без звука» її дзвінок, «Звоночек» і SOS вібрують, як будильник (Pierce)
+        pierceBtn = pill("") {
+            touch()
+            Api.pierce = !Api.pierce
+            val who = if (Api.partner == "vin") "его" else "её"
+            Toast.makeText(this, if (Api.pierce) "Включено: в «Без звука» $who звонок, звоночек и SOS будут вибрировать" else "Выключено: в «Без звука» — тишина", Toast.LENGTH_LONG).show()
+            draw()
+        }
+        idle = column(starters, connect, placeStop, awake, pierceBtn)
 
         mic = round(R.drawable.ic_mic, "Микрофон") { call?.toggleMic() }
         loud = round(R.drawable.ic_loud, "Громко") {
@@ -447,7 +456,7 @@ class MainActivity : Activity() {
         if (i.hasExtra("ring")) {
             waking = true
             draw()
-            scope.launch { repeat(6) { if (call == null) { poll(); delay(1000) } }; waking = false; Push.hushRing(this@MainActivity); draw() }
+            scope.launch { repeat(6) { if (call == null) { poll(); delay(1000) } }; waking = false; Push.hushCard(this@MainActivity); draw() }
         }
         // Дзвонити й відповідати без дотику може лише той, хто знає наш ключ, а не будь-яка сторінка
         offerKey(i.getStringExtra("key") ?: return, i.getStringExtra("tok")) {
@@ -592,6 +601,12 @@ class MainActivity : Activity() {
         connect.visibility = vis(!key)
         placeStop.visibility = vis(c == null && PlaceService.running != 0L)
         awake.visibility = vis(c == null && key && sleepy())
+        // Видно лише тоді, коли є сенс: телефон у «Без звука» або вже ввімкнено
+        pierceBtn.visibility = vis(c == null && key && (Api.pierce || Pierce.silent(this)))
+        if (pierceBtn.visibility == View.VISIBLE) {
+            val who = if (Api.partner == "vin") "его" else "её"
+            pierceBtn.text = if (Api.pierce) "📳 В «Без звука» $who звонки вибрируют · выключить" else "🔕 В «Без звука» $who звонки молчат · включить вибрацию"
+        }
         ring.visibility = vis(p == Phase.INCOMING)
         talk.visibility = vis(c != null && p != Phase.INCOMING && !calm)
         voice.visibility = vis(p == Phase.LIVE)
@@ -713,9 +728,10 @@ class MainActivity : Activity() {
         if (p == Phase.INCOMING && ringtone == null && !quietRing && !Sound.gsm(this)) {
             ringtone = RingtoneManager.getRingtone(this, Push.melody(this))
                 ?.apply { if (Build.VERSION.SDK_INT >= 28) isLooping = true; play() }
-            val w = longArrayOf(0, 500, 300, 500, 1200)
+            val w = Pierce.RING
+            // «Без звука» і «Вибрация в беззвучном» — як будильник; інакше — звичайна вібрація (у «Без звука» Android її глушить)
             @Suppress("DEPRECATION")
-            if (Build.VERSION.SDK_INT >= 26) vibrator.vibrate(VibrationEffect.createWaveform(w, 0)) else vibrator.vibrate(w, 0)
+            if (!Pierce.buzz(this, w, 0)) { if (Build.VERSION.SDK_INT >= 26) vibrator.vibrate(VibrationEffect.createWaveform(w, 0)) else vibrator.vibrate(w, 0) }
         }
         if (p != Phase.INCOMING || quietRing) { ringtone?.stop(); ringtone = null; vibrator.cancel() }
         if (p != Phase.INCOMING) quietRing = false

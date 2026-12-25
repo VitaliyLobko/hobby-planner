@@ -129,6 +129,8 @@ class Push : PushService() {
         val alone = n.optBoolean("urgent") || n.optBoolean("buzz") || Regex("^(sos|safe|checkin|place|ask|test)").containsMatchIn(tag)
         if (!alone) b.setGroup(GROUP)
         notes.notify(tag, 0, b.build())
+        // «Звоночек» і SOS у режимі «Без звука» — вібрацією, як будильник (якщо ввімкнено «Вибрация в беззвучном»)
+        if (channel == "buzz" || (channel == "urgent" && tag.startsWith("sos"))) Pierce.buzz(this, VIBRO.getValue(channel))
         if (!alone) summary(tag, n.str("title") ?: "Радовалка")
     }
 
@@ -171,6 +173,8 @@ class Push : PushService() {
         if (Build.VERSION.SDK_INT >= 26) b.setTimeoutAfter(55_000)
         b.setStyle(Notification.DecoratedCustomViewStyle()).setCustomContentView(card).setCustomHeadsUpContentView(card)
         notes.notify("ring", 0, b.build().apply { if (!busy) flags = flags or Notification.FLAG_INSISTENT })
+        // «Без звука» і ввімкнено «Вибрация в беззвучном» — вібруємо самі, поки дзвонить
+        if (!busy) Pierce.buzz(this, Pierce.RING, 0)
         // Відповіли на іншому пристрої або передумали — замовкаємо
         work.launch {
             repeat(18) {
@@ -179,6 +183,8 @@ class Push : PushService() {
                 val c = r.optJSONObject("call")
                 if (c?.optString("state") != "ring" || c.optLong("id") != id) { hushRing(this@Push); return@launch }
             }
+            // Дзвінок сам скінчився (картка зникає за 55 с) — і вібрація з ним
+            Pierce.stop(this@Push)
         }
     }
 
@@ -238,7 +244,9 @@ class Push : PushService() {
             else Uri.parse("android.resource://${ctx.packageName}/raw/$it")
         }
 
-        fun hushRing(ctx: Context) = ctx.notes.cancel("ring", 0)
+        fun hushRing(ctx: Context) { hushCard(ctx); Pierce.stop(ctx) }
+        /** Лише картка «звонит»: вібрацію далі веде відкрита звонилка (signals) — сама й зупинить. */
+        fun hushCard(ctx: Context) = ctx.notes.cancel("ring", 0)
         fun enabled(ctx: Context) = ctx.notes.areNotificationsEnabled()
 
         /** Щоразу, як відкрили звонилку: підписати цей телефон або, якщо сповіщення заборонені, відписати. */

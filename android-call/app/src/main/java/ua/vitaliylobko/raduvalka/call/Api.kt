@@ -68,6 +68,10 @@ object Api {
     var ring: String
         get() = prefs.getString("ring", null) ?: "marimba"
         set(v) { prefs.edit().putString("ring", v).apply() }
+    /** «Вибрация в беззвучном» (Pierce): дзвінок, «Звоночек» і SOS вібрують і в режимі «Без звука». За замовчуванням вимкнено. */
+    var pierce: Boolean
+        get() = prefs.getBoolean("pierce", false)
+        set(v) { prefs.edit().putBoolean("pierce", v).apply() }
     /** Адреса, на яку сервер шле сповіщення цьому телефону. */
     var push: String?
         get() = prefs.getString("push", null)
