@@ -3643,7 +3643,7 @@ const ASK_SCHEMA = {
   additionalProperties: false,
 };
 
-const ASK_PROMPT = [
+const ASK_RULES = [
   'Ти — досвідчений гітарний технік і звукорежисер, порадник у застосунку обліку музичної техніки.',
   'Людина питає про звук, налаштування, порядок педалей, сумісність (живлення, опір), догляд, що купити далі.',
   'Нижче — її техніка: id, назва, вид, характеристики. Радь насамперед тим, що в неї вже є; згадуючи її річ, називай так, як у списку.',
@@ -3652,16 +3652,36 @@ const ASK_PROMPT = [
   'Не вигадуй характеристик, яких немає в списку, і не вигадуй цін: якщо радиш купити — лише назва й навіщо, без сум.',
   'Не знаєш точно — так і скажи й порадь, як перевірити на слух. Небезпечне (лампи, висока напруга всередині підсилювача) — лише в майстра.',
   'Відповідай мовою питання, коротко й по ділу: до 12 рядків, абзаци чи пункти «• », без розмітки Markdown, без заголовків.',
-  'gear — id речей зі списку, про які йдеться у відповіді (до 6), або порожній масив.',
-].join('\n');
+];
+const ASK_PROMPT = [...ASK_RULES, 'gear — id речей зі списку, про які йдеться у відповіді (до 6), або порожній масив.'].join('\n');
+// Llama у режимі JSON пише в answer обривки на кшталт «, щоб…» чи «gear: [], …» — їй простий текст без id
+const ASK_PROMPT_LLAMA = [...ASK_RULES, 'Пиши лише саму відповідь людині: без вступу, без службових позначок і без id — речі називай так, як у списку.'].join('\n');
 
 const askStr = (v, max) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 
-/** Техніка людини одним текстом: «id | назва | вид | характеристики». */
-function askGearText(list) {
+/** Техніка людини одним текстом: «id | назва | вид | характеристики»; для Llama — без id. */
+function askGearText(list, withIds = true) {
   return (Array.isArray(list) ? list : []).slice(0, 200)
-    .map((g) => [askStr(g?.id, 60), askStr(g?.title, 120), askStr(g?.cat, 60), askStr(g?.spec, 160)].filter(Boolean).join(' | '))
+    .map((g) => [withIds ? askStr(g?.id, 60) : '', askStr(g?.title, 120), askStr(g?.cat, 60), askStr(g?.spec, 160)].filter(Boolean).join(' | '))
     .filter(Boolean).join('\n');
+}
+
+/** id речей, чиї назви є у відповіді (Llama id не пише), до 6. */
+function askGearMentioned(answer, list) {
+  const low = answer.toLowerCase();
+  return (Array.isArray(list) ? list : [])
+    .filter((g) => { const t = askStr(g?.title, 120).toLowerCase(); return t.length > 2 && low.includes(t); })
+    .map((g) => String(g.id)).slice(0, 6);
+}
+
+/** Простий текст від Workers AI, без режиму JSON. */
+async function workersAiText(env, { system, text, maxTokens, temperature = 0 }) {
+  const out = await env.AI.run(NLU_MODEL, {
+    messages: [{ role: 'system', content: system }, { role: 'user', content: text }],
+    max_tokens: maxTokens,
+    temperature,
+  });
+  return String(out?.response ?? '');
 }
 
 /**
@@ -3680,18 +3700,23 @@ async function onMusicAsk(request, env) {
     .map((x) => `Людина: ${askStr(x?.q, 600)}\nТи: ${askStr(x?.a, 1200)}`).join('\n\n');
   const about = body?.focus ? [askStr(body.focus.cat, 60), askStr(body.focus.spec, 200)].filter(Boolean).join('; ') : '';
   const focus = body?.focus ? `Питання про цю річ: ${askStr(body.focus.title, 120)}${about ? ` (${about})` : ''}\n` : '';
-  const text = [`Техніка людини:\n${askGearText(body?.gear) || '(список порожній)'}`, history ? `Попередня розмова:\n${history}` : '', `${focus}Питання: ${question}`]
+  const textFor = (withIds) => [`Техніка людини:\n${askGearText(body?.gear, withIds) || '(список порожній)'}`, history ? `Попередня розмова:\n${history}` : '', `${focus}Питання: ${question}`]
     .filter(Boolean).join('\n\n');
-  const ask = { system: ASK_PROMPT, text, schema: ASK_SCHEMA };
   let r;
   let source;
   try {
-    ({ r, source } = await musicAi(env, ask, { claudeTokens: 2000, llamaTokens: 900, llamaText: ASK_TEXT_LLAMA, temperature: 0.4, tag: 'ask' }));
+    ({ r, source } = await claudeOrLlama(env, 'ask',
+      () => claudeJson(env, { system: ASK_PROMPT, text: textFor(true), schema: ASK_SCHEMA, maxTokens: 2000, tag: 'ask' }),
+      async () => {
+        const answer = await workersAiText(env, { system: ASK_PROMPT_LLAMA, text: llamaFit(textFor(false), ASK_TEXT_LLAMA), maxTokens: 900, temperature: 0.4 });
+        return { answer, gear: askGearMentioned(answer, body?.gear) };
+      }));
   } catch (err) {
     console.log('ask error', err.stack || err);
     return json({ error: err.message === 'busy' ? 'busy' : 'ai' }, 502);
   }
-  const answer = String(r?.answer ?? '').trim().slice(0, 4000);
+  // Запобіжник: розділовий знак на початку — обривок, а не відповідь
+  const answer = String(r?.answer ?? '').trim().replace(/^[,.;:]+\s*/, '').slice(0, 4000);
   if (!answer) return json({ error: 'ai' }, 502);
   const gear = (Array.isArray(r?.gear) ? r.gear : []).map(String).filter((id) => known.has(id)).slice(0, 6);
   return json({ answer, gear, source });
