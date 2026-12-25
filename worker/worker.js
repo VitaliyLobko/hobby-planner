@@ -3752,6 +3752,28 @@ const PRESET_PROMPT = [
   'answer — 2–5 коротких рядків мовою запиту: чому так і що підкрутити на слух далі; без Markdown, без цін.',
   'Не знаєш цієї моделі напевно — дай обережну типову точку для такого виду ефекту й прямо скажи про це.',
 ].join('\n');
+// Llama у режимі JSON обриває відповідь — їй простий текст у сталому вигляді, ручки бот розбирає сам
+const PRESET_PROMPT_LLAMA = [
+  PRESET_PROMPT,
+  'Відповідай простим текстом рівно так: спершу кожна ручка окремим рядком «Назва: число» (назва — як у списку, число від 0 до 10),',
+  'потім порожній рядок і пояснення. Без вступу, без Markdown, без JSON.',
+].join('\n');
+
+/** Ручки з простого тексту Llama: рядки «Назва: 6.5» (також «-», «=», «—», «•» на початку) → { knobs: [{ name, value }], answer }. */
+function presetFromText(raw, knobs) {
+  const names = knobs.map((k) => [k.toLowerCase(), k]);
+  const found = [];
+  const rest = [];
+  for (const line of String(raw).split('\n')) {
+    const m = line.match(/^\s*[•*\-–]?\s*["«]?(.+?)["»]?\s*[:=—–-]\s*(\d+(?:[.,]\d+)?)\b/);
+    const low = m?.[1].trim().toLowerCase();
+    const hit = low && (names.find(([n]) => n === low) ?? names.find(([n]) => low.includes(n) || n.includes(low)));
+    if (hit && !found.some((x) => x.name === hit[1])) found.push({ name: hit[1], value: Number(m[2].replace(',', '.')) });
+    else rest.push(line);
+  }
+  const answer = rest.join('\n').replace(/^\s*(ручки|пояснення|чому так)\s*:\s*/gim, '').replace(/\n{3,}/g, '\n\n').trim();
+  return { knobs: found, answer };
+}
 
 /**
  * POST /api/music-preset { style, knobs: [назва], pedal: { title, cat, spec }, chain?, gear: [{ id, title, cat, spec }] } →
@@ -3777,8 +3799,11 @@ async function onMusicPreset(request, env) {
   let r;
   let source;
   try {
-    ({ r, source } = await musicAi(env, { system: PRESET_PROMPT, text, schema: PRESET_SCHEMA },
-      { claudeTokens: 1200, llamaTokens: 700, llamaText: ASK_TEXT_LLAMA, temperature: 0.3, tag: 'preset' }));
+    ({ r, source } = await claudeOrLlama(env, 'preset',
+      () => claudeJson(env, { system: PRESET_PROMPT, text, schema: PRESET_SCHEMA, maxTokens: 1200, tag: 'preset' }),
+      async () => presetFromText(await workersAiText(env, {
+        system: PRESET_PROMPT_LLAMA, text: llamaFit(text, ASK_TEXT_LLAMA), maxTokens: 900, temperature: 0.3,
+      }), knobs)));
   } catch (err) {
     console.log('preset error', err.stack || err);
     return json({ error: err.message === 'busy' ? 'busy' : 'ai' }, 502);
@@ -3791,7 +3816,10 @@ async function onMusicPreset(request, env) {
     const v = Number(x?.value);
     if (name && Number.isFinite(v) && !out.some(([n]) => n === name)) out.push([name, Math.round(Math.min(10, Math.max(0, v)) * 2) / 2]);
   }
-  if (!out.length) return json({ error: 'ai' }, 502);
+  if (!out.length) {
+    console.log('preset: без ручок', source, JSON.stringify(r).slice(0, 600));
+    return json({ error: 'ai' }, 502);
+  }
   return json({ knobs: out, answer: String(r?.answer ?? '').trim().slice(0, 1500), source });
 }
 
