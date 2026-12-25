@@ -91,6 +91,8 @@ export default {
       if (url.pathname === '/api/arsenal-from-url' && request.method === 'POST') return cors(request, await onArsenalFromUrl(request, env));
       if (url.pathname === '/api/music-from-url' && request.method === 'POST') return cors(request, await onMusicFromUrl(request, env));
       if (url.pathname === '/api/music-ask' && request.method === 'POST') return cors(request, await onMusicAsk(request, env));
+      if (url.pathname === '/api/music-care' && request.method === 'POST') return cors(request, await onMusicCare(request, env));
+      if (url.pathname === '/api/music-preset' && request.method === 'POST') return cors(request, await onMusicPreset(request, env));
       if (url.pathname === '/api/ration' && request.method === 'POST') return cors(request, await onRation(request, env));
       if (url.pathname === '/' && request.method === 'GET') return await onSetup(url, env);
       return new Response('Not found', { status: 404 });
@@ -1350,6 +1352,8 @@ async function tick(env) {
   if (quietOn(local(now, tz).hm, await quietOf(env))) return;
   // «Не забудь» — не хобі: приходять і під час паузи (код посилки потрібен і у відпустці)
   await sendReminders(env, chatId, tz, now);
+  // Догляд за технікою «Мого сетапу» (струни тощо) — теж не хобі, приходить і в паузу
+  await sendMusicCare(env, chatId, tz, now);
   // Таймер запустили самі — скажемо, що звичні хвилини минули, і на паузі
   await sendTimerAlerts(env, chatId, tz, now);
   // Пауза — жодних нагадувань про вікна й вагу; вікна, що минули за паузу, потім відсіє перевірка кінця вікна.
@@ -3593,10 +3597,9 @@ async function onMusicFromUrl(request, env) {
   }
   const ask = { system: musicPrompt(cats), text: src.text, schema: musicSchema(cats) };
   let r;
+  let source;
   try {
-    r = env.ANTHROPIC_API_KEY
-      ? await claudeJson(env, { ...ask, maxTokens: 3000, tag: 'music' })
-      : await workersAiJson(env, { ...ask, maxTokens: 1200 });
+    ({ r, source } = await musicAi(env, ask, { claudeTokens: 3000, llamaTokens: 1200, llamaText: GEAR_TEXT_LLAMA, tag: 'music' }));
   } catch (err) {
     console.log('music error', err.stack || err);
     return json({ error: err.message === 'busy' ? 'busy' : 'ai' }, 502);
@@ -3611,7 +3614,7 @@ async function onMusicFromUrl(request, env) {
   const rawImage = src.ld?.image || src.meta?.['og:image'] || '';
   let image = '';
   try { if (rawImage) image = publicUrl(new URL(rawImage, u?.href).href)?.href ?? ''; } catch { /* бита адреса фото */ }
-  return json({ item, image, note, source: env.ANTHROPIC_API_KEY ? 'claude' : 'workers-ai' });
+  return json({ item, image, note, source });
 }
 
 // ---------- ШІ-порадник: питання про звук і техніку з урахуванням того, що в людини є ----------
@@ -3664,10 +3667,9 @@ async function onMusicAsk(request, env) {
     .filter(Boolean).join('\n\n');
   const ask = { system: ASK_PROMPT, text, schema: ASK_SCHEMA };
   let r;
+  let source;
   try {
-    r = env.ANTHROPIC_API_KEY
-      ? await claudeJson(env, { ...ask, maxTokens: 2000, tag: 'ask' })
-      : await workersAiJson(env, { ...ask, maxTokens: 900, temperature: 0.4 });
+    ({ r, source } = await musicAi(env, ask, { claudeTokens: 2000, llamaTokens: 900, llamaText: ASK_TEXT_LLAMA, temperature: 0.4, tag: 'ask' }));
   } catch (err) {
     console.log('ask error', err.stack || err);
     return json({ error: err.message === 'busy' ? 'busy' : 'ai' }, 502);
@@ -3675,7 +3677,135 @@ async function onMusicAsk(request, env) {
   const answer = String(r?.answer ?? '').trim().slice(0, 4000);
   if (!answer) return json({ error: 'ai' }, 502);
   const gear = (Array.isArray(r?.gear) ? r.gear : []).map(String).filter((id) => known.has(id)).slice(0, 6);
-  return json({ answer, gear, source: env.ANTHROPIC_API_KEY ? 'claude' : 'workers-ai' });
+  return json({ answer, gear, source });
+}
+
+// Порадник для Llama: техніка + розмова + питання; довше — середину обрізаємо, питання в кінці лишається
+const ASK_TEXT_LLAMA = 9_000;
+
+/**
+ * Claude, а не відповів (ліміт, збій, скінчились кредити) — Workers AI Llama; без ключа Claude — одразу Llama.
+ * source — хто відповів: застосунок показує це під відповіддю.
+ */
+async function musicAi(env, ask, { claudeTokens, llamaTokens, llamaText, temperature = 0, tag }) {
+  if (env.ANTHROPIC_API_KEY) {
+    try {
+      const r = await claudeJson(env, { ...ask, maxTokens: claudeTokens, tag });
+      if (r) return { r, source: 'claude' };
+    } catch (err) {
+      if (!env.AI) throw err;
+      console.log(`${tag}: Claude не відповів, далі Llama`, err.message);
+    }
+    if (!env.AI) return { r: null, source: 'claude' };
+  }
+  const text = ask.text.length > llamaText ? `${ask.text.slice(0, llamaText - 2000)}\n…\n${ask.text.slice(-2000)}` : ask.text;
+  const r = await workersAiJson(env, { ...ask, text, maxTokens: llamaTokens, temperature });
+  return { r, source: 'workers-ai' };
+}
+
+// ---------- Мій сетап: ручки педалі під стиль ----------
+
+const PRESET_SCHEMA = {
+  type: 'object',
+  properties: {
+    knobs: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, value: { type: 'number' } }, required: ['name', 'value'], additionalProperties: false } },
+    answer: { type: 'string' },
+  },
+  required: ['knobs', 'answer'],
+  additionalProperties: false,
+};
+
+const PRESET_PROMPT = [
+  'Ти — досвідчений гітарний технік. Підбираєш стартове положення ручок конкретної педалі чи підсилювача під стиль або звук, який назвала людина.',
+  'Шкала кожної ручки — від 0 (мінімум, «7 годин») до 10 (максимум, «5 годин»), 5 — середина («12 годин»); крок 0.5.',
+  'Поверни значення для кожної ручки зі списку, з тими самими назвами. Перемикачі й режими (HP/LP, Mode тощо) — назви в answer.',
+  'Враховуй гітару й звукознімачі, що стоїть у ланцюжку до й після цієї педалі, і підсилювач — вони нижче.',
+  'answer — 2–5 коротких рядків мовою запиту: чому так і що підкрутити на слух далі; без Markdown, без цін.',
+  'Не знаєш цієї моделі напевно — дай обережну типову точку для такого виду ефекту й прямо скажи про це.',
+].join('\n');
+
+/**
+ * POST /api/music-preset { style, knobs: [назва], pedal: { title, cat, spec }, chain?, gear: [{ id, title, cat, spec }] } →
+ * { knobs: [[назва, 0..10]], answer, source }. Ліміт — спільний із Порадником.
+ */
+async function onMusicPreset(request, env) {
+  if (!await authorized(request, env)) return json({ error: 'unauthorized' }, 401);
+  const body = await request.json().catch(() => null);
+  const style = askStr(body?.style, 200);
+  const knobs = (Array.isArray(body?.knobs) ? body.knobs : []).map((k) => askStr(k, 24)).filter(Boolean).slice(0, 12);
+  if (!style || !knobs.length) return json({ error: 'bad request' }, 400);
+  if (!env.ANTHROPIC_API_KEY && !env.AI) return json({ error: 'no-ai' }, 503);
+  if (!await askQuota(env)) return json({ error: 'limit' }, 429);
+  const p = body?.pedal ?? {};
+  const spec = askStr(p.spec, 300);
+  const text = [
+    `Техніка людини:\n${askGearText(body?.gear) || '(список порожній)'}`,
+    `Педаль: ${askStr(p.title, 120)} (${askStr(p.cat, 60)}${spec ? `; ${spec}` : ''})`,
+    body?.chain ? `Ланцюжок сигналу від гітари до підсилювача: ${askStr(body.chain, 800)}` : '',
+    `Ручки: ${knobs.join(', ')}`,
+    `Стиль / звук: ${style}`,
+  ].filter(Boolean).join('\n\n');
+  let r;
+  let source;
+  try {
+    ({ r, source } = await musicAi(env, { system: PRESET_PROMPT, text, schema: PRESET_SCHEMA },
+      { claudeTokens: 1200, llamaTokens: 700, llamaText: ASK_TEXT_LLAMA, temperature: 0.3, tag: 'preset' }));
+  } catch (err) {
+    console.log('preset error', err.stack || err);
+    return json({ error: err.message === 'busy' ? 'busy' : 'ai' }, 502);
+  }
+  // Лише ручки зі списку людини, значення в межах шкали з кроком 0.5
+  const byName = new Map(knobs.map((k) => [k.toLowerCase(), k]));
+  const out = [];
+  for (const x of Array.isArray(r?.knobs) ? r.knobs : []) {
+    const name = byName.get(String(x?.name ?? '').trim().toLowerCase());
+    const v = Number(x?.value);
+    if (name && Number.isFinite(v) && !out.some(([n]) => n === name)) out.push([name, Math.round(Math.min(10, Math.max(0, v)) * 2) / 2]);
+  }
+  if (!out.length) return json({ error: 'ai' }, 502);
+  return json({ knobs: out, answer: String(r?.answer ?? '').trim().slice(0, 1500), source });
+}
+
+// ---------- Мій сетап: нагадування про догляд (струни тощо) ----------
+
+const CARE_MAX = 60;
+
+/**
+ * POST /api/music-care { items: [{ id, text, due: 'YYYY-MM-DD' }] } — увесь список строків замінює попередній.
+ * Застосунок шле його після кожної зміни; бот у свій день пише один раз (див. sendMusicCare).
+ */
+async function onMusicCare(request, env) {
+  if (!await authorized(request, env)) return json({ error: 'unauthorized' }, 401);
+  const body = await request.json().catch(() => null);
+  if (!body || !Array.isArray(body.items)) return json({ error: 'bad request' }, 400);
+  const items = body.items
+    .filter((x) => typeof x?.id === 'string' && x.id && /^\d{4}-\d{2}-\d{2}$/.test(x?.due ?? '') && String(x?.text ?? '').trim())
+    .slice(0, CARE_MAX)
+    .map((x) => ({ id: x.id.slice(0, 80), due: x.due, text: String(x.text).replace(/\s+/g, ' ').trim().slice(0, 200) }));
+  await setMeta(env, 'music_care', JSON.stringify(items));
+  return json({ ok: true, n: items.length });
+}
+
+/** Строки, що настали: одне повідомлення на всі нові; кожен строк — лише раз (rem_state «mc:<id>:<дата>»). */
+async function sendMusicCare(env, chatId, tz, now) {
+  const raw = await getMeta(env, 'music_care');
+  if (!raw) return;
+  let items;
+  try { items = JSON.parse(raw); } catch { return; }
+  const { date } = local(now, tz);
+  const due = (Array.isArray(items) ? items : []).filter((x) => x?.due && x.due <= date);
+  if (!due.length) return;
+  const keys = due.map((x) => `mc:${x.id}:${x.due}`);
+  const { results } = await env.DB.prepare(`SELECT key FROM rem_state WHERE key IN (${keys.map(() => '?').join(',')})`).bind(...keys).all();
+  const sent = new Set(results.map((x) => x.key));
+  const fresh = due.filter((_, i) => !sent.has(keys[i]));
+  if (!fresh.length) return;
+  await tg(env, 'sendMessage', {
+    chat_id: chatId, parse_mode: 'HTML',
+    text: ['🎸 <b>Догляд за технікою</b>', ...fresh.map((x) => `• ${esc(x.text)}`), '<i>Відмітьте в «Моєму сетапі» — наступний строк порахується сам</i>'].join('\n'),
+  });
+  await env.DB.batch(fresh.map((x) => env.DB.prepare(`INSERT INTO rem_state (key, last_at) VALUES (?, ?)
+    ON CONFLICT(key) DO UPDATE SET last_at = excluded.last_at`).bind(`mc:${x.id}:${x.due}`, now)));
 }
 
 // ---------- вага й гроші в підсумках ----------
