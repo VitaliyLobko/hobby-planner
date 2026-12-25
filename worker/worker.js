@@ -93,6 +93,7 @@ export default {
       if (url.pathname === '/api/music-ask' && request.method === 'POST') return cors(request, await onMusicAsk(request, env));
       if (url.pathname === '/api/music-care' && request.method === 'POST') return cors(request, await onMusicCare(request, env));
       if (url.pathname === '/api/music-preset' && request.method === 'POST') return cors(request, await onMusicPreset(request, env));
+      if (url.pathname === '/api/music-board-sound' && request.method === 'POST') return cors(request, await onMusicBoardSound(request, env));
       if (url.pathname === '/api/ration' && request.method === 'POST') return cors(request, await onRation(request, env));
       if (url.pathname === '/' && request.method === 'GET') return await onSetup(url, env);
       return new Response('Not found', { status: 404 });
@@ -3836,6 +3837,145 @@ async function onMusicPreset(request, env) {
     return json({ error: 'ai' }, 502);
   }
   return json({ knobs: out, answer: String(r?.answer ?? '').trim().slice(0, 1500), source });
+}
+
+// ---------- Мій сетап: звук на всю дошку ----------
+
+const BOARD_SOUND_MAX = 20;
+
+const BOARD_SOUND_SCHEMA = {
+  type: 'object',
+  properties: {
+    pedals: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          n: { type: 'integer' },
+          on: { type: 'boolean' },
+          knobs: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, value: { type: 'number' } }, required: ['name', 'value'], additionalProperties: false } },
+          tip: { type: 'string' },
+        },
+        required: ['n', 'on', 'knobs', 'tip'],
+        additionalProperties: false,
+      },
+    },
+    answer: { type: 'string' },
+  },
+  required: ['pedals', 'answer'],
+  additionalProperties: false,
+};
+
+const BOARD_SOUND_PROMPT = [
+  'Ти — досвідчений гітарний технік. Людина назвала стиль, звук або пісню. Підбери, як виставити весь її педалборд під цей звук: які педалі ввімкнути, які вимкнути, і стартове положення ручок увімкнених.',
+  'Педалі пронумеровані в порядку сигналу від гітари до підсилювача; біля кожної — назви її ручок.',
+  'Дай відповідь для кожної педалі зі списку, за її номером. Шкала ручок — від 0 до 10, 5 — середина, крок 0.5. Лише ручки з назвами зі списку цієї педалі; у вимкнених ручок не давай.',
+  'Педаль без ручок у списку — лише увімкнена чи ні, і за потреби коротка порада (до 15 слів, можна словами: «дилей коротко, один повтор»).',
+  'Не вмикай зайвого: два перегрузи разом — лише коли це справді дає звук (наприклад, буст перед дисторшном). Тюнер у звуці вимкнений.',
+  'Враховуй гітару, звукознімачі й підсилювач людини — вони нижче.',
+  'answer — 2–4 короткі пункти, кожен з нового рядка, починається з «• »: ідея звуку, що виставити на підсилювачі, що підкрутити на слух. Мовою запиту, без Markdown, без цін.',
+  'Не знаєш моделі напевно — дай обережну типову точку для такого виду ефекту.',
+].join('\n');
+// Llama у режимі JSON обриває відповідь — їй простий текст рядками з номерами, бот розбирає сам
+const BOARD_SOUND_PROMPT_LLAMA = [
+  BOARD_SOUND_PROMPT,
+  'Відповідай простим текстом рівно так: для кожної педалі окремий рядок «номер: увімк | Назва 6, Назва 4.5» або «номер: вимк».',
+  'Педаль без ручок: «номер: увімк | коротка порада» або «номер: вимк».',
+  'Потім порожній рядок і 2–4 пункти, кожен починається з «• ». Без вступу, без Markdown, без JSON.',
+].join('\n');
+
+// Увімк / вимк укр., рос. і англ.; кирилиці \b не бачить — межу слова пишемо явно (інакше «on» знайдеться в «Electronics»)
+const SOUND_L = 'a-zа-яіїєґёы';
+const SOUND_ON = new RegExp(`(?<![${SOUND_L}])(?:у?вімк|ввімк|вкл|включ)[${SOUND_L}]*|(?<![${SOUND_L}])(?:on|так)(?![${SOUND_L}])`);
+const SOUND_OFF = new RegExp(`(?<![${SOUND_L}])(?:вимк|выкл|откл)[${SOUND_L}]*|(?<![${SOUND_L}])(?:off|ні|нет)(?![${SOUND_L}])`);
+
+/** Рядки Llama «3: увімк | Drive 6, Tone 5» → { pedals: [{ n, on, knobs: [{ name, value }], tip }], answer }. */
+function boardSoundFromText(raw, pedals) {
+  const byN = new Map(pedals.map((p) => [p.n, p]));
+  const out = [];
+  const rest = [];
+  // Markdown-зірочки геть, десяткова кома — у крапку (інакше «Tone 4,5» розпадеться на дві ручки)
+  for (const line of String(raw).replace(/\*\*/g, '').replace(/(\d),(\d)/g, '$1.$2').split('\n')) {
+    const m = line.match(/^\s*[•*\-–]?\s*(?:№|#)?\s*(\d{1,2})\s*[.):]\s*(.*)$/);
+    const p = m && byN.get(Number(m[1]));
+    // «3: увімк | …», «3: Big Muff — увімкнена | …», «3. TS Mini (вкл)», «3: вимк (увімк на соло)» — рішення за першим словом
+    const seg = m?.[2].split('|') ?? [];
+    const head = (seg[0] ?? '').toLowerCase();
+    const hit = [SOUND_ON.exec(head), SOUND_OFF.exec(head)].map((x, i) => x && { at: x.index, end: x.index + x[0].length, on: i === 0 })
+      .filter(Boolean).sort((a, b) => a.at - b.at)[0];
+    if (!p || !hit || out.some((x) => x.n === p.n)) { rest.push(line); continue; }
+    const { on } = hit;
+    const tail = (seg.length > 1 ? seg.slice(1).join('|') : seg[0].slice(hit.end).replace(/^[\s)\]—:–-]+/, '')).trim();
+    const knobs = [];
+    const words = [];
+    for (const part of tail.split(/[,;]/)) {
+      const k = part.match(/^\s*["«]?(.+?)["»]?\s*[:=—–-]?\s*(\d+(?:[.,]\d+)?)\s*$/);
+      const low = k?.[1].trim().toLowerCase();
+      const name = low && (p.knobs.find((x) => x.toLowerCase() === low) ?? p.knobs.find((x) => low.includes(x.toLowerCase()) || x.toLowerCase().includes(low)));
+      if (name && !knobs.some((x) => x.name === name)) knobs.push({ name, value: Number(k[2].replace(',', '.')) });
+      else if (part.trim()) words.push(part.trim());
+    }
+    out.push({ n: p.n, on, knobs, tip: words.join(', ') });
+  }
+  const answer = rest.join('\n').replace(/^\s*(пояснення|чому так|поради)\s*:\s*/gim, '').replace(/\n{3,}/g, '\n\n').trim();
+  return { pedals: out, answer: presetBullets(answer) };
+}
+
+/**
+ * POST /api/music-board-sound { style, pedals: [{ n, title, cat, knobs: [назва] }], gear, board } →
+ * { pedals: [{ n, on, knobs: [[назва, 0..10]], tip }], answer, source }. Ліміт — спільний із Порадником.
+ */
+async function onMusicBoardSound(request, env) {
+  if (!await authorized(request, env)) return json({ error: 'unauthorized' }, 401);
+  const body = await request.json().catch(() => null);
+  const style = askStr(body?.style, 200);
+  const pedals = (Array.isArray(body?.pedals) ? body.pedals : []).slice(0, BOARD_SOUND_MAX).map((p, i) => ({
+    n: i + 1,
+    title: askStr(p?.title, 120),
+    cat: askStr(p?.cat, 60),
+    knobs: (Array.isArray(p?.knobs) ? p.knobs : []).map((k) => askStr(k, 24)).filter(Boolean).slice(0, 12),
+  })).filter((p) => p.title);
+  if (!style || !pedals.length) return json({ error: 'bad request' }, 400);
+  if (!env.ANTHROPIC_API_KEY && !env.AI) return json({ error: 'no-ai' }, 503);
+  if (!await askQuota(env)) return json({ error: 'limit' }, 429);
+  const list = pedals.map((p) => `${p.n}. ${p.title} (${p.cat}) — ручки: ${p.knobs.length ? p.knobs.join(', ') : 'немає в списку'}`).join('\n');
+  const text = [
+    `Гітари й підсилювачі людини:\n${askGearText(body?.gear) || '(список порожній)'}`,
+    askBoard(body?.board) ? `Педалборд і живлення:\n${askBoard(body.board)}` : '',
+    `Педалі на дошці, від гітари до підсилювача:\n${list}`,
+    `Стиль / звук / пісня: ${style}`,
+  ].filter(Boolean).join('\n\n');
+  let r;
+  let source;
+  try {
+    ({ r, source } = await claudeOrLlama(env, 'board-sound',
+      () => claudeJson(env, { system: BOARD_SOUND_PROMPT, text, schema: BOARD_SOUND_SCHEMA, maxTokens: 2500, tag: 'board-sound' }),
+      async () => boardSoundFromText(await workersAiText(env, {
+        system: BOARD_SOUND_PROMPT_LLAMA, text: llamaFit(text, ASK_TEXT_LLAMA), maxTokens: 1200, temperature: 0.3,
+      }), pedals)));
+  } catch (err) {
+    console.log('board-sound error', err.stack || err);
+    return json({ error: err.message === 'busy' ? 'busy' : 'ai' }, 502);
+  }
+  // Лише педалі зі списку й ручки з їхніми назвами, значення в межах шкали з кроком 0.5
+  const byN = new Map(pedals.map((p) => [p.n, p]));
+  const out = [];
+  for (const x of Array.isArray(r?.pedals) ? r.pedals : []) {
+    const p = byN.get(Number(x?.n));
+    if (!p || out.some((o) => o.n === p.n)) continue;
+    const names = new Map(p.knobs.map((k) => [k.toLowerCase(), k]));
+    const knobs = [];
+    for (const k of Array.isArray(x?.knobs) ? x.knobs : []) {
+      const name = names.get(String(k?.name ?? '').trim().toLowerCase());
+      const v = Number(k?.value);
+      if (name && Number.isFinite(v) && !knobs.some(([n]) => n === name)) knobs.push([name, Math.round(Math.min(10, Math.max(0, v)) * 2) / 2]);
+    }
+    const on = Boolean(x?.on);
+    out.push({ n: p.n, on, knobs: on ? knobs : [], tip: askStr(x?.tip, 160) });
+  }
+  if (out.length < pedals.length) console.log('board-sound: розібрано', out.length, 'з', pedals.length, source, JSON.stringify(r).slice(0, 800));
+  if (!out.length) return json({ error: 'ai' }, 502);
+  return json({ pedals: out, answer: String(r?.answer ?? '').trim().slice(0, 1500), source });
 }
 
 // ---------- Мій сетап: нагадування про догляд (струни тощо) ----------
