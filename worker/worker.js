@@ -3756,8 +3756,18 @@ const PRESET_PROMPT = [
 const PRESET_PROMPT_LLAMA = [
   PRESET_PROMPT,
   'Відповідай простим текстом рівно так: спершу кожна ручка окремим рядком «Назва: число» (назва — як у списку, число від 0 до 10),',
-  'потім порожній рядок і пояснення. Без вступу, без Markdown, без JSON.',
+  'потім порожній рядок і 2–4 пункти, кожен з нового рядка, починається з «• », до 15 слів: що дає налаштування і що крутити далі на слух.',
+  'У пунктах не повторюй чисел ручок і не пиши загальних слів про стиль. Без вступу, без Markdown, без JSON.',
 ].join('\n');
+
+/** Пояснення пунктами: Llama часто пише одним абзацом — ділимо на речення «• », не більше 4. */
+function presetBullets(text) {
+  const t = String(text ?? '').trim();
+  if (!t || /\n\s*•/.test(`\n${t}`)) return t;
+  const lines = t.split(/\n+/).flatMap((p) => p.split(/(?<=[.!?…])\s+(?=[«"(]?[A-ZА-ЯІЇЄҐ])/u))
+    .map((s) => s.replace(/^[•*\-–]\s*/, '').trim()).filter(Boolean);
+  return lines.length < 2 ? t : lines.slice(0, 4).map((s) => `• ${s}`).join('\n');
+}
 
 /** Ручки з простого тексту Llama: рядки «Назва: 6.5» (також «-», «=», «—», «•» на початку) → { knobs: [{ name, value }], answer }. */
 function presetFromText(raw, knobs) {
@@ -3772,7 +3782,7 @@ function presetFromText(raw, knobs) {
     else rest.push(line);
   }
   const answer = rest.join('\n').replace(/^\s*(ручки|пояснення|чому так)\s*:\s*/gim, '').replace(/\n{3,}/g, '\n\n').trim();
-  return { knobs: found, answer };
+  return { knobs: found, answer: presetBullets(answer) };
 }
 
 /**
