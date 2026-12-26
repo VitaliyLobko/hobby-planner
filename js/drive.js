@@ -5,6 +5,7 @@
 import { declinedAt, setBotAt, adoptShared } from './sync.js';
 import * as BK from './bot-key.js';
 import { sharedToken, shareToken, dropSharedToken, noteEmail, whoIs } from './google-token.js';
+import { keep } from './google-renew.js';
 import { locate, readJson, writeJson, syncBotFile as botFileExchange } from './drive-files.js';
 
 const CLIENT_ID = '252063766250-9hhqp9hdefccgp508bv983usv5h17lsf.apps.googleusercontent.com';
@@ -46,6 +47,9 @@ function tokenValid() {
   save();
   return true;
 }
+
+/** Ключ живий або свіжий від бота — без вікна Google. now — з кнопки. */
+const keepToken = async (now = false) => tokenValid() || (await keep(conf, now) && tokenValid());
 
 // ---------- вхід ----------
 
@@ -108,7 +112,7 @@ function requestToken(prompt) {
 /** Підключити Диск і одразу покласти копію. getData — що зберегти (той самий об'єкт, що й у файлі копії). */
 export async function connect(getData) {
   // Увійшли в іншому застосунку автора менш ніж годину тому — вікно Google не потрібне
-  if (!tokenValid()) await requestToken(conf.consented ? '' : 'consent');
+  if (!(await keepToken(true))) await requestToken(conf.consented ? '' : 'consent');
   conf.enabled = true;
   conf.consented = true;
   save();
@@ -189,8 +193,8 @@ export async function backupNow(getData) {
  */
 let botSyncing = null;
 
-export function syncBotFile() {
-  if (!driveOn() || !tokenValid() || !navigator.onLine) return Promise.resolve();
+export async function syncBotFile() {
+  if (!driveOn() || !navigator.onLine || !(await keepToken())) return;
   // Старт і тижнева копія можуть збігтися — один обмін на двох, інакше на Диску з'явилось би два файли
   botSyncing ??= botFileRound().finally(() => { botSyncing = null; });
   return botSyncing;
@@ -212,13 +216,13 @@ async function botFileRound() {
 
 /** Зберегти з натискання: ключ мертвий — спершу оновити (вікно Google мелькне). */
 export async function backupByTap(getData) {
-  if (!tokenValid()) await requestToken('');
+  if (!(await keepToken(true))) await requestToken('');
   await backupNow(getData);
 }
 
 /** Копія з Диска — для «Відновити з Диска»; лише з натискання. */
 export async function fetchBackup() {
-  if (!tokenValid()) await requestToken('');
+  if (!(await keepToken(true))) await requestToken('');
   const id = await findFile();
   if (!id) throw new Error('На Диску копії ще немає');
   return readJson(api, id);
@@ -230,7 +234,7 @@ export async function fetchBackup() {
  */
 export async function maybeBackup(getData, { gesture = false } = {}) {
   if (!backupDue() || running || authWaiter || !navigator.onLine) return false;
-  if (!tokenValid()) {
+  if (!(await keepToken())) {
     if (!gesture || Date.now() - lastTry < RETRY_MS) return false;
     if (navigator.userActivation && !navigator.userActivation.isActive) return false;
     if (!client()) { preload(); return false; }

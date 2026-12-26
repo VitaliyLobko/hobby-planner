@@ -26,6 +26,7 @@ const ASSETS = [
   './js/icons-lucide.js',
   './js/sync.js',
   './js/google-token.js',
+  './js/google-renew.js',
   './js/drive-files.js',
   './js/bot-key.js',
   './js/drive.js',
