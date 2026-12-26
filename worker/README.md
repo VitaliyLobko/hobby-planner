@@ -50,6 +50,7 @@
 8. Застосунок → Налаштування → Telegram-бот: адреса Worker і ключ → «Зберегти й синхронізувати».
 9. **Голос** (необов'язково): Worker → Settings → Bindings → Add → Workers AI → змінна `AI`.
 10. **Claude для калорійності** (необов'язково): Worker → Settings → Variables and Secrets → Add → тип **Secret**, назва `ANTHROPIC_API_KEY`. Без нього `/api/food` рахує через `AI`.
+11. **Постійний вхід у Google Диск** (необов'язково): Google Cloud Console → Google Auth Platform → Clients → клієнт застосунків → Authorized redirect URIs → `https://hobby-bot.<піддомен>.workers.dev/google`; там само Add secret → значення в Worker → Variables and Secrets, тип **Secret**, назва `GOOGLE_CLIENT_SECRET`. Audience має бути «In production»: у «Testing» вхід живе 7 днів. Застосунок бере годинний ключ Диска через `/api/google` (той самий ключ бота); постійний лежить у `meta.google`, без секрету він не працює.
 
 Таблиці в D1 Worker створює сам. Секрет вебхука виводиться з токена, окремо його задавати не треба.
 

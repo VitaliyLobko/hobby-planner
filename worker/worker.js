@@ -6,6 +6,7 @@
 //   BOT_TOKEN  — секрет, токен від @BotFather;
 //   cron       — тригер «* * * * *» (щохвилини): нагадування, ранковий план, вечірній підсумок.
 // Необов'язково: TZ (за замовчуванням Europe/Kyiv), OWNER_ID (id чату власника, якщо не через /start),
+//   GOOGLE_CLIENT_SECRET — секрет OAuth-клієнта застосунків: постійний вхід у Google Диск (/api/google),
 //   AI — прив'язка Workers AI: голосові й фрази текстом («гітара 30 хв», «пайтон на завтра ввечері»).
 //
 // Власник — перший, хто напише боту /start; решта чатів бот ігнорує.
@@ -95,6 +96,8 @@ export default {
       if (url.pathname === '/api/music-preset' && request.method === 'POST') return cors(request, await onMusicPreset(request, env));
       if (url.pathname === '/api/music-board-sound' && request.method === 'POST') return cors(request, await onMusicBoardSound(request, env));
       if (url.pathname === '/api/ration' && request.method === 'POST') return cors(request, await onRation(request, env));
+      if (url.pathname === '/api/google' && request.method === 'POST') return cors(request, await onGoogle(request, env, url));
+      if (url.pathname === '/google' && request.method === 'GET') return await onGoogleBack(url, env);
       if (url.pathname === '/' && request.method === 'GET') return await onSetup(url, env);
       return new Response('Not found', { status: 404 });
     } catch (err) {
@@ -940,6 +943,70 @@ async function authorized(request, env) {
   const auth = request.headers.get('Authorization') || '';
   const key = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
   return Boolean(key && (await keyHashes(env)).includes(await sha256hex(key)));
+}
+
+// ---------- постійний вхід у Google Диск ----------
+// Ключ Диска живе годину, а браузер сам його не продовжить. Тож постійний ключ (refresh token) лежить тут, у D1,
+// а застосунки беруть у бота годинні. Без GOOGLE_CLIENT_SECRET, якого в базі немає, він нічого не відкриває.
+
+const GOOGLE_CLIENT_ID = '252063766250-9hhqp9hdefccgp508bv983usv5h17lsf.apps.googleusercontent.com';
+const GOOGLE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const GOOGLE_LOGIN_MS = 10 * MIN;
+
+async function googleToken(env, fields) {
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    body: new URLSearchParams({ client_id: GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, ...fields }),
+  });
+  return { ok: res.ok, ...await res.json().catch(() => ({})) };
+}
+
+/** { back } — почати вхід: { url } сторінки Google; без нього — годинний ключ { token, expiresIn, email }. */
+async function onGoogle(request, env, url) {
+  if (!await authorized(request, env)) return json({ error: 'unauthorized' }, 401);
+  if (!env.GOOGLE_CLIENT_SECRET) return json({ error: 'google-setup' }, 503);
+  const body = await request.json().catch(() => null);
+  if (body?.back) {
+    const back = URL.canParse(body.back) ? new URL(body.back) : null;
+    if (!back || !ORIGINS.includes(back.origin)) return json({ error: 'bad request' }, 400);
+    const state = crypto.randomUUID();
+    await setMeta(env, 'google_login', JSON.stringify({ state, back: back.href, until: Date.now() + GOOGLE_LOGIN_MS }));
+    // prompt=consent — інакше Google дає постійний ключ лише за першої згоди
+    return json({ url: `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({
+      client_id: GOOGLE_CLIENT_ID, redirect_uri: `${url.origin}/google`, response_type: 'code', scope: GOOGLE_SCOPE,
+      access_type: 'offline', prompt: 'consent', state, ...(typeof body.email === 'string' && body.email ? { login_hint: body.email } : {}),
+    })}` });
+  }
+  const raw = await getMeta(env, 'google');
+  const saved = parseJson(raw, null);
+  if (!saved?.refresh) return json({ error: 'google-login' }, 409);
+  const got = await googleToken(env, { grant_type: 'refresh_token', refresh_token: saved.refresh });
+  if (got.ok && got.access_token) return json({ token: got.access_token, expiresIn: Number(got.expires_in) || 3600, email: saved.email });
+  console.log('google refresh', got.error, got.error_description);
+  if (got.error !== 'invalid_grant') return json({ error: 'google' }, 502);
+  // Доступ відкликано чи ключ застарів — потрібен новий вхід; щойно збережений іншим входом не чіпаємо
+  await env.DB.prepare('DELETE FROM meta WHERE k = ? AND v = ?').bind('google', raw).run();
+  return json({ error: 'google-login' }, 409);
+}
+
+/** Google повернув людину з кодом: обміняти на постійний ключ і відправити назад у застосунок. */
+async function onGoogleBack(url, env) {
+  const login = parseJson(await getMeta(env, 'google_login'), null);
+  if (!login || url.searchParams.get('state') !== login.state || login.until < Date.now()) return text('Вхід застарів. Поверніться в застосунок і почніть ще раз.', 400);
+  await env.DB.prepare('DELETE FROM meta WHERE k = ?').bind('google_login').run();
+  const code = url.searchParams.get('code');
+  if (!code) return Response.redirect(login.back, 302); // людина натиснула «Скасувати»
+  const got = await googleToken(env, { grant_type: 'authorization_code', code, redirect_uri: `${url.origin}/google` });
+  if (!got.refresh_token || !String(got.scope).split(' ').includes(GOOGLE_SCOPE)) {
+    console.log('google login', got.error, got.error_description, got.scope);
+    return text('Google не дав постійного доступу до Диска. Поверніться в застосунок, почніть ще раз і поставте позначку біля доступу до Диска.', 502);
+  }
+  const about = await fetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)', { headers: { authorization: `Bearer ${got.access_token}` } });
+  const email = about.ok ? (await about.json()).user?.emailAddress : null;
+  // Без пошти застосунок не звірив би, чи той це Диск
+  if (!email) return text('Google Диск не відповів. Поверніться в застосунок і почніть ще раз.', 502);
+  await setMeta(env, 'google', JSON.stringify({ refresh: got.refresh_token, email }));
+  return Response.redirect(login.back, 302);
 }
 
 async function onSync(request, env) {
